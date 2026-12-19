@@ -3,7 +3,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Ahmedouyahya/Helm/actions/workflows/ci.yml"><img src="https://github.com/Ahmedouyahya/Helm/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d9488" alt="MIT licence"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A522-0d9488" alt="Node 22 or newer">
   <img src="https://img.shields.io/badge/MCP-56%20tools-0d9488" alt="56 MCP tools">
