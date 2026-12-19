@@ -1,0 +1,19 @@
+{
+  "measured": "2026-12-19",
+  "browser": "Brave 158",
+  "node": "v22.23.1",
+  "checks": 49,
+  "snapshotMs": 5,
+  "backgroundClickMs": 219,
+  "task": {
+    "steps": 5,
+    "full": 20424,
+    "changes": 2636,
+    "eco": 2636,
+    "flow": 194,
+    "flowMs": 1062
+  },
+  "flowReplay2StepsMs": 428,
+  "stopMs": 4,
+  "reconnectMs": 112
+}

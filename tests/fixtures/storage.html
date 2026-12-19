@@ -1,0 +1,5 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Storage</title></head><body>
+<h1>Storage</h1><button id="set" onclick="localStorage.setItem('color','blue'); document.getElementById('v').textContent = localStorage.getItem('color')">Set color</button>
+<p>Color: <span id="v"></span></p>
+<script>document.getElementById('v').textContent = localStorage.getItem('color') || '(none)';</script>
+</body></html>

@@ -1,0 +1,131 @@
+/** Small text helpers shared by the content script, SW and bridge. */
+export function normalizeText(s: string): string {
+  return s
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .replace(/[ \t\f\v]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function capText(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return `${s.slice(0, max)}\n… [truncated ${s.length - max} chars; pass a ref or a higher maxChars to read more]`;
+}
+
+/** Labels of buttons that spend money, move money or destroy data ("Sort order" and "Order history" are not risky). */
+const RISKY =
+  /\b(pay|pay now|buy|buy now|purchase|place (?:your )?order|submit order|order now|complete order|checkout|check out|transfer|send money|wire|delete|remove account|close account|unsubscribe|confirm payment|subscribe)\b/i;
+export function isRiskyLabel(label: string): boolean {
+  return RISKY.test(label);
+}
+
+/** Glob-ish host matcher: "*.bank.com", "paypal.com", "1password.com". */
+export function hostMatches(host: string, pattern: string): boolean {
+  const p = pattern.trim().toLowerCase();
+  const h = host.toLowerCase();
+  if (!p) return false;
+  if (p.startsWith("*.")) return h === p.slice(2) || h.endsWith(p.slice(1));
+  return h === p || h.endsWith(`.${p}`);
+}
+
+export const DEFAULT_SENSITIVE_SITES = [
+  "paypal.com",
+  "*.bank",
+  "chase.com",
+  "bankofamerica.com",
+  "wellsfargo.com",
+  "1password.com",
+  "bitwarden.com",
+  "lastpass.com",
+  "accounts.google.com",
+  "myaccount.google.com",
+];
+
+/** Short human summary of a URL for the activity feed. */
+export function shortUrl(u: string, max = 60): string {
+  try {
+    const url = new URL(u);
+    const s = `${url.host}${url.pathname === "/" ? "" : url.pathname}${url.search}`;
+    return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  } catch {
+    return u.length > max ? `${u.slice(0, max - 1)}…` : u;
+  }
+}
+
+/** Compare dotted versions ("0.10.1" vs "0.9"): negative when a is older, positive when newer. A leading "v" is ignored. */
+export function compareVersions(a: string, b: string): number {
+  const parts = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split(/[.+-]/)
+      .map((p) => Number.parseInt(p, 10) || 0);
+  const x = parts(a);
+  const y = parts(b);
+  for (let i = 0; i < Math.max(x.length, y.length, 3); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+const IP_HOST = /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:]+\])$/i;
+
+/**
+ * Host matching for secrets, stricter than hostMatches. A plain host matches itself and its "www."
+ * form only; subdomains need an explicit "*.example.com". An IP address only matches itself (a
+ * pattern "1.1" must not match 10.0.1.1), and a pattern must name a real site, not a shared ending.
+ */
+export function secretHostMatches(host: string, pattern: string): boolean {
+  const h = host.toLowerCase();
+  const p = pattern.trim().toLowerCase();
+  if (!isSecretSite(p)) return false;
+  if (IP_HOST.test(h) || IP_HOST.test(p) || p === "localhost") return h === p;
+  if (p.startsWith("*.")) return hostMatches(h, p);
+  return h === p || h === `www.${p}`;
+}
+
+/**
+ * Endings shared by many unrelated owners, which "*." must not cover. Not the whole Public Suffix
+ * List: the country second levels people meet most, and the big hosting domains where each
+ * subdomain is a different person's site.
+ */
+const SHARED_SECOND_LEVEL = /^(co|com|net|org|gov|edu|ac|ne|or|go|gob|mil|nic|ltd|plc|sch|nom|biz|info)\.[a-z]{2}$/;
+const SHARED_HOSTS = new Set([
+  "github.io",
+  "gitlab.io",
+  "pages.dev",
+  "workers.dev",
+  "vercel.app",
+  "netlify.app",
+  "herokuapp.com",
+  "web.app",
+  "firebaseapp.com",
+  "appspot.com",
+  "blogspot.com",
+  "azurewebsites.net",
+  "cloudfront.net",
+  "s3.amazonaws.com",
+  "glitch.me",
+  "repl.co",
+  "onrender.com",
+  "fly.dev",
+  "ngrok.io",
+  "ngrok-free.app",
+]);
+
+/** True for an ending many unrelated sites share ("co.uk", "github.io"), which no secret may span. */
+export function isSharedEnding(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return SHARED_SECOND_LEVEL.test(h) || SHARED_HOSTS.has(h);
+}
+
+/** A site a secret may be bound to: localhost, an IP, or a host with at least two labels ("*.com", "com", "*.co.uk", "co.uk" are refused). */
+export function isSecretSite(pattern: string): boolean {
+  const p = pattern.trim().toLowerCase();
+  if (p === "localhost" || IP_HOST.test(p)) return true;
+  const bare = p.startsWith("*.") ? p.slice(2) : p;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(bare) && !isSharedEnding(bare);
+}

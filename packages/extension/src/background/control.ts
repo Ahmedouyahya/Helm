@@ -1,0 +1,71 @@
+import { HelmError } from "@helm/shared";
+import { originOf, store } from "./core/store.ts";
+import { abortAll, abortTab } from "./executor/index.ts";
+import { pushOverlay, syncOverlays } from "./services/tabs.ts";
+import { pruneWatches } from "./services/watch.ts";
+
+/**
+ * The user's controls over the agent: Stop/Resume, Take over/Hand back, and taking a tab back.
+ * Stop is enforced here, in the browser, so it never depends on the bridge or the agent cooperating.
+ */
+
+export function setPaused(paused: boolean): void {
+  if (store.paused === paused) return;
+  store.paused = paused;
+  if (paused) abortAll(new HelmError("PAUSED", "The user pressed Stop."));
+  refresh();
+}
+
+export function setTakeover(on: boolean): void {
+  if (store.takeover === on) return;
+  store.takeover = on;
+  if (on) abortAll(new HelmError("PAUSED", "The user took over the browser."));
+  // the agent's next result on each of its tabs says the page may have changed under it
+  else for (const m of store.tabs.values()) if (m.owned || m.grantOnce) m.resumeNote = true;
+  refresh();
+}
+
+/** Hand control back after a takeover (or just resume after a Stop). */
+export function handBack(): void {
+  setTakeover(false);
+  setPaused(false);
+}
+
+/** The user withdrew a tab from Helm: calls on it end now and its lease is released. */
+export async function revokeTab(tabId: number): Promise<void> {
+  const m = store.meta(tabId);
+  m.grantOnce = false;
+  m.owned = false;
+  m.lease = undefined;
+  const t = await chrome.tabs.get(tabId).catch(() => null);
+  const o = originOf(t?.url);
+  if (o) store.grants.delete(o);
+  abortTab(tabId, new HelmError("NEED_GRANT", `The user took tab ${tabId} back from Helm.`));
+  await pruneWatches();
+  store.changed();
+  await pushOverlay(tabId);
+}
+
+/** The user removed a site grant: calls on tabs of that site that are not otherwise granted end now. */
+export async function revokeOrigin(origin: string): Promise<void> {
+  store.grants.delete(origin);
+  for (const t of await chrome.tabs.query({}).catch(() => [])) {
+    if (t.id === undefined || originOf(t.url) !== origin || store.isGranted(t.id, t.url)) continue;
+    abortTab(t.id, new HelmError("NEED_GRANT", `The user revoked Helm's access to ${origin}.`));
+  }
+  await pruneWatches();
+  store.changed();
+  syncOverlays();
+}
+
+export function updateBadge(): void {
+  const text = store.paused ? "❚❚" : store.takeover ? "YOU" : store.running.size ? "•" : "";
+  void chrome.action.setBadgeText({ text }).catch(() => {});
+  void chrome.action.setBadgeBackgroundColor({ color: store.paused || store.takeover ? "#FBBF24" : "#34D399" }).catch(() => {});
+}
+
+function refresh(): void {
+  updateBadge();
+  store.changed();
+  syncOverlays();
+}

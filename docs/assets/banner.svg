@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420" role="img" aria-label="Helm: let your AI agent drive your real browser, visible and stoppable" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">
+<style>
+  .wave { animation: drift var(--d) linear infinite; }
+  .boat { animation: bob 5.5s ease-in-out infinite; transform-origin: 1010px 300px; }
+  .star { animation: twinkle 4s ease-in-out infinite; }
+  @keyframes drift { to { transform: translateX(-160px); } }
+  @keyframes bob { 50% { transform: translateY(-4px) rotate(-1.4deg); } }
+  @keyframes twinkle { 50% { opacity: .25; } }
+  @media (prefers-reduced-motion: reduce) { .wave, .boat, .star { animation: none; } }
+</style>
+<defs>
+  <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#06121a"/><stop offset="1" stop-color="#0b2029"/></linearGradient>
+  <linearGradient id="deep" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5eead4" stop-opacity=".22"/><stop offset="1" stop-color="#5eead4" stop-opacity="0"/></linearGradient>
+  <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5"><stop offset="0" stop-color="#5eead4" stop-opacity=".18"/><stop offset="1" stop-color="#5eead4" stop-opacity="0"/></radialGradient>
+  <mask id="moon"><rect x="1100" y="40" width="120" height="120" fill="#fff"/><circle cx="1166" cy="84" r="24" fill="#000"/></mask>
+  <clipPath id="frame"><rect width="1280" height="420" rx="22"/></clipPath>
+</defs>
+<g clip-path="url(#frame)">
+  <rect width="1280" height="420" fill="url(#sky)"/>
+  <circle cx="1150" cy="96" r="120" fill="url(#glow)"/>
+  <circle class="star" cx="640" cy="60" r="1.4" fill="#9fb3bf" style="animation-delay:0.0s"/><circle class="star" cx="700" cy="118" r="1.1" fill="#9fb3bf" style="animation-delay:0.7s"/><circle class="star" cx="812" cy="40" r="1.2" fill="#9fb3bf" style="animation-delay:1.4s"/><circle class="star" cx="930" cy="92" r="1.0" fill="#9fb3bf" style="animation-delay:2.1s"/><circle class="star" cx="1010" cy="30" r="1.3" fill="#9fb3bf" style="animation-delay:2.8s"/><circle class="star" cx="1210" cy="130" r="1.0" fill="#9fb3bf" style="animation-delay:3.5s"/><circle class="star" cx="560" cy="150" r="0.9" fill="#9fb3bf" style="animation-delay:4.2s"/><circle class="star" cx="1100" cy="70" r="0.9" fill="#9fb3bf" style="animation-delay:4.9s"/><circle class="star" cx="760" cy="170" r="0.8" fill="#9fb3bf" style="animation-delay:5.6s"/>
+  <circle cx="1150" cy="96" r="28" fill="#5eead4" fill-opacity=".75" mask="url(#moon)"/>
+  <path class="wave" style="--d:26s" d="M-200 353.3 L-190 355.9 L-180 358.8 L-170 361.4 L-160 362.8 L-150 363.0 L-140 362.4 L-130 361.4 L-120 360.6 L-110 360.2 L-100 360.0 L-90 359.4 L-80 358.0 L-70 356.0 L-60 353.7 L-50 351.9 L-40 351.3 L-30 352.3 L-20 354.5 L-10 357.2 L0 359.7 L10 361.3 L20 361.8 L30 361.7 L40 361.3 L50 361.3 L60 361.4 L70 361.6 L80 361.1 L90 359.7 L100 357.4 L110 354.7 L120 352.4 L130 351.3 L140 351.7 L150 353.5 L160 355.8 L170 358.0 L180 359.5 L190 360.2 L200 360.5 L210 360.7 L220 361.3 L230 362.1 L240 362.8 L250 362.7 L260 361.4 L270 359.0 L280 356.1 L290 353.5 L300 351.9 L310 351.8 L320 353.0 L330 354.8 L340 356.5 L350 357.7 L360 358.4 L370 358.9 L380 359.6 L390 360.7 L400 362.2 L410 363.5 L420 363.9 L430 362.9 L440 360.7 L450 357.7 L460 354.9 L470 353.0 L480 352.5 L490 353.1 L500 354.3 L510 355.4 L520 356.2 L530 356.6 L540 357.1 L550 358.0 L560 359.7 L570 361.7 L580 363.6 L590 364.5 L600 364.0 L610 362.1 L620 359.3 L630 356.6 L640 354.6 L650 353.7 L660 353.8 L670 354.3 L680 354.8 L690 355.0 L700 355.0 L710 355.3 L720 356.3 L730 358.2 L740 360.7 L750 363.1 L760 364.6 L770 364.6 L780 363.1 L790 360.7 L800 358.2 L810 356.3 L820 355.3 L830 355.0 L840 355.0 L850 354.8 L860 354.3 L870 353.8 L880 353.7 L890 354.6 L900 356.6 L910 359.3 L920 362.1 L930 364.0 L940 364.5 L950 363.6 L960 361.7 L970 359.7 L980 358.0 L990 357.1 L1000 356.6 L1010 356.2 L1020 355.4 L1030 354.3 L1040 353.1 L1050 352.5 L1060 353.0 L1070 354.9 L1080 357.7 L1090 360.7 L1100 362.9 L1110 363.9 L1120 363.5 L1130 362.2 L1140 360.7 L1150 359.6 L1160 358.9 L1170 358.4 L1180 357.7 L1190 356.5 L1200 354.8 L1210 353.0 L1220 351.8 L1230 351.9 L1240 353.5 L1250 356.1 L1260 359.0 L1270 361.4 L1280 362.7 L1290 362.8 L1300 362.1 L1310 361.3 L1320 360.7 L1330 360.4 L1340 360.2 L1350 359.5 L1360 358.0 L1370 355.8 L1380 353.5 L1390 351.7 L1400 351.3 L1410 352.4 L1420 354.7 L1430 357.4 L1440 359.7 L1450 361.1 L1460 361.6 L1470 361.5 L1480 361.3 L1490 361.3 L1500 361.7" fill="none" stroke="#5eead4" stroke-opacity=".22" stroke-width="2"/>
+  <path class="wave" style="--d:18s" d="M-200 368.3 L-190 365.9 L-180 364.6 L-170 365.5 L-160 368.8 L-150 373.0 L-140 376.5 L-130 378.1 L-120 377.6 L-110 376.3 L-100 375.2 L-90 374.6 L-80 374.2 L-70 372.8 L-60 370.1 L-50 366.8 L-40 364.4 L-30 364.2 L-20 366.6 L-10 370.4 L0 374.0 L10 376.1 L20 376.6 L30 376.2 L40 375.9 L50 376.1 L60 376.3 L70 375.2 L80 372.5 L90 368.7 L100 365.3 L110 363.9 L120 365.2 L130 368.2 L140 371.5 L150 373.8 L160 374.8 L170 375.0 L180 375.6 L190 376.8 L200 377.8 L210 377.5 L220 375.1 L230 371.2 L240 367.1 L250 364.7 L260 364.7 L270 366.8 L280 369.4 L290 371.5 L300 372.5 L310 373.2 L320 374.4 L330 376.3 L340 378.4 L350 379.0 L360 377.5 L370 373.8 L380 369.6 L390 366.4 L400 365.4 L410 366.3 L420 368.1 L430 369.5 L440 370.2 L450 370.9 L460 372.4 L470 375.0 L480 377.9 L490 379.7 L500 379.2 L510 376.3 L520 372.2 L530 368.7 L540 366.9 L550 366.9 L560 367.7 L570 368.3 L580 368.4 L590 368.6 L600 369.9 L610 372.8 L620 376.5 L630 379.3 L640 380.0 L650 378.1 L660 374.6 L670 371.2 L680 369.1 L690 368.4 L700 368.4 L710 368.1 L720 367.3 L730 366.7 L740 367.5 L750 370.3 L760 374.3 L770 378.0 L780 379.8 L790 379.1 L800 376.5 L810 373.5 L820 371.5 L830 370.5 L840 369.9 L850 368.9 L860 367.2 L870 365.7 L880 365.6 L890 367.7 L900 371.6 L910 375.8 L920 378.6 L930 379.0 L940 377.4 L950 375.3 L960 373.6 L970 372.8 L980 372.1 L990 370.6 L1000 368.1 L1010 365.6 L1020 364.4 L1030 365.6 L1040 369.0 L1050 373.2 L1060 376.5 L1070 377.9 L1080 377.4 L1090 376.1 L1100 375.2 L1110 374.9 L1120 374.4 L1130 372.8 L1140 369.9 L1150 366.6 L1160 364.3 L1170 364.3 L1180 366.8 L1190 370.6 L1200 374.1 L1210 376.0 L1220 376.3 L1230 376.0 L1240 376.0 L1250 376.4 L1260 376.5 L1270 375.3 L1280 372.3 L1290 368.4 L1300 365.1 L1310 364.0 L1320 365.4 L1330 368.5 L1340 371.6 L1350 373.7 L1360 374.5 L1370 374.8 L1380 375.6 L1390 377.0 L1400 378.0 L1410 377.6 L1420 375.0 L1430 370.9 L1440 366.9 L1450 364.7 L1460 365.0 L1470 367.0 L1480 369.5 L1490 371.3 L1500 372.2" fill="none" stroke="#5eead4" stroke-opacity=".4" stroke-width="2.2"/>
+  <g transform="translate(0 40)"><g class="boat">
+    <path d="M955 322 L1065 322 L1050 340 L970 340 Z" fill="#e6f4f1" fill-opacity=".92"/>
+    <path d="M1008 320 V200" stroke="#e6f4f1" stroke-opacity=".85" stroke-width="3" stroke-linecap="round"/>
+    <path d="M1013 206 L1013 314 L1062 314 Z" fill="#5eead4" fill-opacity=".92"/>
+    <path d="M1003 218 L1003 314 L966 314 Z" fill="#e6f4f1" fill-opacity=".6"/>
+    <text x="1029" y="296" font-size="15" font-weight="800" fill="#06121a" text-anchor="middle">137</text>
+    <path d="M1008 200 L1025 206 L1008 212" fill="#5eead4" fill-opacity=".75"/>
+  </g></g>
+  <path class="wave" style="--d:12s" d="M-200 386.7 L-190 385.7 L-180 383.8 L-170 380.6 L-160 377.8 L-150 377.8 L-140 381.5 L-130 387.2 L-120 391.7 L-110 393.1 L-100 391.9 L-90 390.1 L-80 389.2 L-70 388.6 L-60 386.7 L-50 382.9 L-40 378.7 L-30 376.7 L-20 378.6 L-10 383.4 L0 388.4 L10 391.0 L20 391.2 L30 390.6 L40 390.7 L50 391.0 L60 389.9 L70 386.3 L80 381.1 L90 377.2 L100 377.0 L110 380.4 L120 384.9 L130 388.1 L140 389.3 L150 389.7 L160 390.8 L170 392.4 L180 392.6 L190 389.9 L200 384.6 L210 379.4 L220 377.2 L230 378.6 L240 382.1 L250 385.1 L260 386.6 L270 387.5 L280 389.4 L290 392.2 L300 394.2 L310 393.0 L320 388.5 L330 382.8 L340 378.9 L350 378.5 L360 380.5 L370 382.7 L380 383.8 L390 384.7 L400 386.8 L410 390.5 L420 394.1 L430 395.0 L440 392.0 L450 386.6 L460 381.9 L470 379.9 L480 380.4 L490 381.5 L500 381.8 L510 381.9 L520 383.6 L530 387.6 L540 392.4 L550 395.3 L560 394.3 L570 390.1 L580 385.3 L590 382.5 L600 381.8 L610 381.7 L620 381.0 L630 380.0 L640 380.5 L650 384.0 L660 389.4 L670 393.9 L680 395.0 L690 392.5 L700 388.5 L710 385.5 L720 384.2 L730 383.4 L740 381.7 L750 379.3 L760 378.3 L770 380.5 L780 385.6 L790 391.1 L800 394.1 L810 393.5 L820 390.8 L830 388.3 L840 387.0 L850 386.0 L860 383.8 L870 380.3 L880 377.5 L890 377.8 L900 381.8 L910 387.4 L920 391.7 L930 392.8 L940 391.6 L950 390.1 L960 389.4 L970 388.9 L980 386.8 L990 382.7 L1000 378.4 L1010 376.6 L1020 378.8 L1030 383.7 L1040 388.4 L1050 390.8 L1060 390.9 L1070 390.5 L1080 390.9 L1090 391.3 L1100 390.0 L1110 386.1 L1120 380.8 L1130 377.1 L1140 377.2 L1150 380.7 L1160 385.0 L1170 387.9 L1180 389.0 L1190 389.5 L1200 390.9 L1210 392.7 L1220 392.8 L1230 389.8 L1240 384.3 L1250 379.2 L1260 377.3 L1270 378.9 L1280 382.3 L1290 385.0 L1300 386.3 L1310 387.3 L1320 389.5 L1330 392.6 L1340 394.4 L1350 393.0 L1360 388.2 L1370 382.5 L1380 379.0 L1390 378.8 L1400 380.7 L1410 382.6 L1420 383.5 L1430 384.4 L1440 386.8 L1450 390.8 L1460 394.4 L1470 395.0 L1480 391.7 L1490 386.3 L1500 381.9 V460 H-200 Z" fill="url(#deep)" stroke="#5eead4" stroke-opacity=".6" stroke-width="2.4"/>
+  <g transform="translate(80 92) scale(0.75)">
+  <defs><linearGradient id="lt" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#86F4DE"/><stop offset="1" stop-color="#22C8E4"/></linearGradient>
+  <mask id="lm"><rect width="128" height="128" fill="#fff"/><circle cx="64" cy="64" r="4.61" fill="#000"/></mask></defs>
+  <rect x="3.84" y="3.84" width="120.32" height="120.32" rx="28.16" fill="url(#lt)"/>
+  <g stroke="#081418" stroke-linecap="round" fill="none" mask="url(#lm)">
+    <circle cx="64" cy="64" r="27.52" stroke-width="8.7"/>
+    <line x1="64" y1="64" x2="64" y2="16.38" stroke-width="5.63"/>
+    <circle cx="64" cy="16.38" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="97.67" y2="30.33" stroke-width="5.63"/>
+    <circle cx="97.67" cy="30.33" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="111.62" y2="64" stroke-width="5.63"/>
+    <circle cx="111.62" cy="64" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="97.67" y2="97.67" stroke-width="5.63"/>
+    <circle cx="97.67" cy="97.67" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="64" y2="111.62" stroke-width="5.63"/>
+    <circle cx="64" cy="111.62" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="30.33" y2="97.67" stroke-width="5.63"/>
+    <circle cx="30.33" cy="97.67" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="16.38" y2="64" stroke-width="5.63"/>
+    <circle cx="16.38" cy="64" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="30.33" y2="30.33" stroke-width="5.63"/>
+    <circle cx="30.33" cy="30.33" r="6.02" fill="#081418" stroke="none"/>
+    <circle cx="64" cy="64" r="11.26" fill="#081418" stroke="none"/>
+  </g>
+</g>
+  <text x="196" y="160" font-size="68" font-weight="750" fill="#f2fbf9" letter-spacing="-1">Helm</text>
+  <text x="80" y="228" font-size="27" font-weight="600" fill="#e6f4f1">Let your AI agent drive your real browser.</text>
+  <text x="80" y="264" font-size="18" fill="#9fb8b3">Every click visible in a side panel. Stop always works. Repeated work costs no tokens.</text>
+  <rect x="80" y="300" width="127" height="32" rx="16" fill="#5eead4" fill-opacity=".08" stroke="#5eead4" stroke-opacity=".35"/><text x="95" y="321" font-size="14.5" fill="#cfe9e4">56 MCP tools</text><rect x="217.2" y="300" width="135" height="32" rx="16" fill="#5eead4" fill-opacity=".08" stroke="#5eead4" stroke-opacity=".35"/><text x="232.2" y="321" font-size="14.5" fill="#cfe9e4">Any MCP agent</text><rect x="362.5" y="300" width="249" height="32" rx="16" fill="#5eead4" fill-opacity=".08" stroke="#5eead4" stroke-opacity=".35"/><text x="377.5" y="321" font-size="14.5" fill="#cfe9e4">Flows replay without tokens</text><rect x="621.2" y="300" width="152" height="32" rx="16" fill="#5eead4" fill-opacity=".08" stroke="#5eead4" stroke-opacity=".35"/><text x="636.2" y="321" font-size="14.5" fill="#cfe9e4">Local only, MIT</text>
+</g>
+</svg>

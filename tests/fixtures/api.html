@@ -1,0 +1,4 @@
+<!doctype html><html><head><meta charset="utf-8"><title>API</title></head><body>
+<h1>API page</h1><p id="out">loading…</p>
+<script>fetch('/api/data.json').then(r => r.json()).then(j => { document.getElementById('out').textContent = 'msg: ' + j.msg; }).catch(e => { document.getElementById('out').textContent = 'error ' + e; });</script>
+</body></html>

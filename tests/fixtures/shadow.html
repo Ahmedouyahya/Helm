@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Shadow</title></head><body>
+<h1>Shadow DOM</h1>
+<x-card></x-card><x-secret></x-secret>
+<p id="log">idle</p>
+<script>
+customElements.define('x-card', class extends HTMLElement {
+  constructor() { super(); const r = this.attachShadow({mode:'open'});
+    r.innerHTML = '<div><input placeholder="Shadow input"><button id="sb">Shadow button</button></div>';
+    r.getElementById('sb').onclick = () => { document.getElementById('log').textContent = 'shadow clicked: ' + r.querySelector('input').value; };
+  }
+});
+customElements.define('x-secret', class extends HTMLElement {
+  constructor() { super(); const r = this.attachShadow({mode:'closed'});
+    r.innerHTML = '<button>Closed shadow button</button>';
+    r.querySelector('button').onclick = () => { document.getElementById('log').textContent = 'closed clicked'; };
+  }
+});
+</script></body></html>

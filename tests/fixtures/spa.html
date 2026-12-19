@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset="utf-8"><title>SPA · Home</title></head>
+<body><nav><a href="/spa/home" data-link>Home</a> <a href="/spa/about" data-link>About</a> <a href="/spa/products" data-link>Products</a></nav>
+<main id="view"></main>
+<script>
+const pages = {
+  home: '<h2>Home page</h2><p>Welcome home.</p>',
+  about: '<h2>About page</h2><p>We build fixtures.</p><button id="hello">Say hello</button>',
+  products: '<h2>Products</h2><ul><li>Widget - $5</li><li>Gadget - $7</li></ul>',
+};
+function render() {
+  const name = location.pathname.split('/').pop() || 'home';
+  const key = pages[name] ? name : 'home';
+  // simulate async rendering like a real SPA
+  setTimeout(() => {
+    document.getElementById('view').innerHTML = pages[key];
+    document.title = 'SPA · ' + key[0].toUpperCase() + key.slice(1);
+    const b = document.getElementById('hello');
+    if (b) b.onclick = () => { b.textContent = 'Hello said'; };
+  }, 60);
+}
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-link]');
+  if (!a) return;
+  e.preventDefault();
+  history.pushState({}, '', a.getAttribute('href'));
+  render();
+});
+addEventListener('popstate', render);
+render();
+</script></body></html>

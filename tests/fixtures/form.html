@@ -1,0 +1,25 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Sign in · Fixture</title>
+<style>body{font:14px system-ui;margin:40px} label{display:block;margin:8px 0} .hidden{display:none}</style></head>
+<body><main>
+<h1>Sign in</h1>
+<form id="f">
+  <label>Email <input id="email" type="email" name="email" placeholder="you@example.com" required></label>
+  <label>Password <input id="pw" type="password" name="password" required></label>
+  <label>Plan <select id="plan" name="plan"><option value="free">Free</option><option value="pro">Pro</option><option value="team">Team</option></select></label>
+  <label><input id="tos" type="checkbox" name="tos"> I agree to the terms</label>
+  <button type="submit">Sign in</button>
+  <button type="button" id="hidden-btn" class="hidden">Invisible</button>
+</form>
+<p id="out" role="status"></p>
+<a href="/nav-target.html">Go elsewhere</a>
+</main>
+<script>
+document.getElementById('f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const email = document.getElementById('email').value;
+  const plan = document.getElementById('plan').value;
+  const tos = document.getElementById('tos').checked;
+  document.getElementById('out').textContent = `Welcome, ${email} (plan ${plan}, tos ${tos})`;
+  console.log('signed in', email);
+});
+</script></body></html>

@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Drag & hover</title>
+<style>
+  body{font:14px system-ui;margin:40px}
+  .box{width:140px;height:70px;border:2px dashed #888;display:inline-flex;align-items:center;justify-content:center;margin:10px}
+  #menu .sub{display:none} #menu:hover .sub{display:block}
+</style></head><body>
+<h1>Drag & hover</h1>
+<div id="card" draggable="true" class="box" style="border-style:solid">Card</div>
+<div id="zone" class="box">Drop here</div>
+<p id="dropped">nothing dropped</p>
+<div id="menu"><button id="menubtn">Menu</button><div class="sub"><a href="#settings">Settings item</a></div></div>
+<p id="hovered">not hovered</p>
+<input id="name" placeholder="Focus me"><p id="focused">not focused</p>
+<script>
+const card = document.getElementById('card'), zone = document.getElementById('zone');
+card.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', 'card'));
+zone.addEventListener('dragover', (e) => e.preventDefault());
+zone.addEventListener('drop', (e) => { e.preventDefault(); document.getElementById('dropped').textContent = 'dropped: ' + e.dataTransfer.getData('text/plain'); });
+document.getElementById('menubtn').addEventListener('mouseenter', () => { document.getElementById('hovered').textContent = 'hovered'; });
+document.getElementById('name').addEventListener('focus', () => { document.getElementById('focused').textContent = 'focused'; });
+</script></body></html>

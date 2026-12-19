@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orders · Fixture</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; color: #1f2933; }
+  header { display: flex; gap: 16px; padding: 12px 24px; background: #f5f7fa; border-bottom: 1px solid #e4e7eb; }
+  main { padding: 16px 24px; }
+  form { display: flex; gap: 8px; align-items: end; margin-bottom: 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  td, th { padding: 4px 8px; border-bottom: 1px solid #eef1f4; text-align: left; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Shopdesk</strong>
+  <nav>
+    <a href="#dashboard">Dashboard</a> <a href="#orders">Orders</a> <a href="#customers">Customers</a>
+    <a href="#products">Products</a> <a href="#invoices">Invoices</a> <a href="#reports">Reports</a>
+    <a href="#settings">Settings</a> <a href="#help">Help</a>
+  </nav>
+</header>
+<main>
+  <h1>Orders</h1>
+  <form id="filters">
+    <label>Customer <input id="q" name="q" type="search" placeholder="Name or company"></label>
+    <label>Status
+      <select id="status" name="status">
+        <option value="">Any</option><option value="pending">Pending</option>
+        <option value="shipped">Shipped</option><option value="returned">Returned</option>
+      </select>
+    </label>
+    <button type="submit">Apply filters</button>
+    <button type="button" id="export">Export selected</button>
+  </form>
+  <p id="note" role="status"></p>
+  <table>
+    <thead><tr><th>Select</th><th>Order</th><th>Customer</th><th>Status</th><th>Total</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <nav aria-label="Pages"><a href="#p1">1</a> <a href="#p2">2</a> <a href="#p3">3</a> <a href="#next">Next</a></nav>
+</main>
+<script>
+  const people = ["Acme Corp", "Globex", "Initech", "Umbrella", "Hooli", "Stark Industries", "Wayne Enterprises", "Wonka", "Tyrell", "Cyberdyne"];
+  const states = ["pending", "shipped", "returned"];
+  const rows = document.getElementById("rows");
+  for (let i = 0; i < 60; i++) {
+    const id = 10400 + i;
+    const who = people[i % people.length];
+    const st = states[(i * 7) % 3];
+    const tr = document.createElement("tr");
+    tr.dataset.who = who.toLowerCase();
+    tr.dataset.status = st;
+    tr.innerHTML = `<td><input type="checkbox" aria-label="Select order ${id}"></td><td>#${id}</td><td>${who}</td><td>${st}</td><td>$${(37 + i * 13.5).toFixed(2)}</td><td><a href="#o${id}">View order ${id}</a></td>`;
+    rows.append(tr);
+  }
+  document.getElementById("filters").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = document.getElementById("q").value.trim().toLowerCase();
+    const st = document.getElementById("status").value;
+    for (const tr of rows.children) tr.classList.toggle("hidden", (q && !tr.dataset.who.includes(q)) || (st && tr.dataset.status !== st));
+  });
+  document.getElementById("export").addEventListener("click", () => {
+    const n = rows.querySelectorAll("tr:not(.hidden) input:checked").length;
+    document.getElementById("note").textContent = `Exported ${n} order${n === 1 ? "" : "s"}.`;
+  });
+</script>
+</body>
+</html>

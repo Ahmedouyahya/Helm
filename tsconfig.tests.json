@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["node", "chrome"],
+    "allowJs": true,
+    "checkJs": true,
+    "jsx": "react-jsx"
+  },
+  "include": [
+    "tests/unit/**/*.ts",
+    "tests/unit/**/*.tsx",
+    "tests/support/**/*.ts",
+    "packages/extension/src/build-env.d.ts",
+    "scripts/setup.mjs",
+    "scripts/gen-tool-docs.mjs",
+    "scripts/gen-key.mjs",
+    "scripts/ui-shots.mjs",
+    "packages/*/build.mjs",
+    "packages/extension/vite.config.mjs",
+    "vitest.config.mjs"
+  ]
+}

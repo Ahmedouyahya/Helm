@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Helm">
+  <defs><linearGradient id="t" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="#86F4DE"/><stop offset="1" stop-color="#22C8E4"/></linearGradient>
+  <mask id="m"><rect width="128" height="128" fill="#fff"/><circle cx="64" cy="64" r="4.61" fill="#000"/></mask></defs>
+  <rect x="3.84" y="3.84" width="120.32" height="120.32" rx="28.16" fill="url(#t)"/>
+  <g stroke="#081418" stroke-linecap="round" fill="none" mask="url(#m)">
+    <circle cx="64" cy="64" r="27.52" stroke-width="8.7"/>
+    <line x1="64" y1="64" x2="64" y2="16.38" stroke-width="5.63"/>
+    <circle cx="64" cy="16.38" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="97.67" y2="30.33" stroke-width="5.63"/>
+    <circle cx="97.67" cy="30.33" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="111.62" y2="64" stroke-width="5.63"/>
+    <circle cx="111.62" cy="64" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="97.67" y2="97.67" stroke-width="5.63"/>
+    <circle cx="97.67" cy="97.67" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="64" y2="111.62" stroke-width="5.63"/>
+    <circle cx="64" cy="111.62" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="30.33" y2="97.67" stroke-width="5.63"/>
+    <circle cx="30.33" cy="97.67" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="16.38" y2="64" stroke-width="5.63"/>
+    <circle cx="16.38" cy="64" r="6.02" fill="#081418" stroke="none"/>
+    <line x1="64" y1="64" x2="30.33" y2="30.33" stroke-width="5.63"/>
+    <circle cx="30.33" cy="30.33" r="6.02" fill="#081418" stroke="none"/>
+    <circle cx="64" cy="64" r="11.26" fill="#081418" stroke="none"/>
+  </g>
+</svg>
