@@ -14,6 +14,7 @@ import {
 import { type ActionResult, center, focusOn, mouse } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { waitIdle } from "../wait.ts";
+import { defaultButton } from "./type.ts";
 
 /** The element the last synthetic hover entered; the next hover leaves it first, as a real pointer would. */
 let hovered: Element | null = null;
@@ -87,6 +88,29 @@ export async function drag(a: { from: string; to?: string; toX?: number; toY?: n
   mouse(dst, "mouseup", p2.x, p2.y);
   await waitIdle();
   return { summary: `Dragged ${describe(src)} to ${describe(dst)}` };
+}
+
+/** What a click there counts as a click on: the control itself, also when the target is the icon or text in it. */
+export const CONTROL = "a[href],button,summary,label,input,select,textarea,[role],[onclick],[tabindex]";
+
+/**
+ * What an action is about to act on, asked before it does: the element, the control it is part of and, with
+ * `sends`, the button a form is sent with. Without a target it is the point, else the element with the focus.
+ */
+export async function whatIs(
+  t: TargetArgs & { x?: number; y?: number; sends?: boolean },
+): Promise<{ role: string; name: string; names: string[]; frame?: boolean }> {
+  const aimed = t.ref || t.selector || t.label;
+  const at = t.x === undefined || t.y === undefined ? deepActiveElement() : deepElementFromPoint(t.x, t.y);
+  const el = aimed ? (await locateTarget(t)).el : at;
+  if (!el) return { role: "", name: "", names: [] };
+  const control = el.closest(CONTROL);
+  const form = t.sends ? ((el as HTMLInputElement).form ?? el.closest("form")) : null;
+  const parts = [el, control, form && defaultButton(form)];
+  const names = parts.flatMap((p) => (p ? [accName(p)] : [])).filter(Boolean);
+  // a real click or key goes on into the frame, and what it meets there cannot be told from out here
+  const frame = /^i?frame$/i.test(el.tagName);
+  return { role: roleOf(control ?? el), name: accName(el), names, ...(frame ? { frame } : {}) };
 }
 
 /** For trusted input and element screenshots: scroll, highlight, return the viewport point. */

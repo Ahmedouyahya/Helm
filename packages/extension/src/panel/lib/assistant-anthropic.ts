@@ -39,8 +39,9 @@ export async function anthropicTurn(cfg: ChatConfig, history: unknown[], text: s
     );
     stream.on("text", (d) => hooks.text(d));
     const msg = await stream.finalMessage();
-    // the reply goes back exactly as it came, thinking blocks included
-    msgs.push({ role: "assistant", content: msg.content });
+    // the reply goes back exactly as it came, thinking blocks included; an empty one (a refusal) would
+    // make the API turn down every later request of this chat
+    if (msg.content.length) msgs.push({ role: "assistant", content: msg.content });
 
     if (msg.stop_reason === "refusal") {
       hooks.note("The model declined this request.", "warn");

@@ -7,6 +7,7 @@ import { clickEvent } from "../effects.ts";
 import { type ActionResult, buttonsMask, center, coveredBy, focusOn, mods, mouse } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
+import { CONTROL } from "./pointer.ts";
 import { invalidNote } from "./type.ts";
 
 export async function click(
@@ -94,7 +95,7 @@ export async function clickAt(a: {
 }): Promise<ActionResult> {
   const el = deepElementFromPoint(a.x, a.y);
   if (!el) throw new HelmError("ELEMENT_NOT_FOUND", `Nothing at ${a.x},${a.y} (viewport is ${innerWidth}×${innerHeight}).`);
-  const control = el.closest("a[href],button,summary,label,input,select,textarea,[role],[onclick],[tabindex]") ?? el;
+  const control = el.closest(CONTROL) ?? el;
   const target = targetOf(control);
   await overlay.pointAt(a.x, a.y, "Click");
   announce(target);

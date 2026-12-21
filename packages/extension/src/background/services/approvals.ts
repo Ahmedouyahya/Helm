@@ -38,6 +38,8 @@ export async function requestApproval(
       : await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) throw new HelmError("NO_TAB", `Tab ${tabId} does not exist.`);
   for (const a of store.approvals.values()) {
+    // a sensitive card names what is asked for (the page, or the cookies of a host): a yes counts for that alone
+    if (kind === "sensitive" && a.reason !== opts.reason) continue;
     if (SHARED.has(kind) && a.tabId === tabId && a.kind === kind) return wait(a, opts.signal);
   }
   const now = Date.now();

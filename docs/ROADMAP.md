@@ -37,7 +37,7 @@
 
 **Verification**
 
-- 551 unit tests (line coverage enforced as a floor in CI), 77 real-browser E2E checks in Chromium and 78 in Firefox, full `npm run verify`, GitHub Actions CI.
+- 567 unit tests (line coverage enforced as a floor in CI), 80 real-browser E2E checks in Chromium and 81 in Firefox, full `npm run verify`, GitHub Actions CI.
 - Measured on this machine: snapshot median ~4 ms, Stop ~3 ms, reconnect ~106 ms after a bridge restart.
 
 ## Next (v0.2 candidates)

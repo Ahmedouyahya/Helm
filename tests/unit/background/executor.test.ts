@@ -289,6 +289,14 @@ describe("takeover", () => {
     control.handBack();
     expect(store.meta(t.id).resumeNote).toBe(true);
   });
+
+  it("adds the note on a tab of an allowed site too", () => {
+    const t = bg.fake.addTab({ url: "https://allowed.test/" });
+    store.meta(t.id).lease = { session: "s1", agent: "A", at: Date.now() };
+    control.setTakeover(true);
+    control.handBack();
+    expect(store.meta(t.id).resumeNote).toBe(true);
+  });
 });
 
 describe("registry", () => {

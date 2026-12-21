@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Risky</title>
+<h1>Risky</h1>
+<p><button id="trash" aria-label="Delete draft"><svg id="icon" width="24" height="24"><rect width="24" height="24"></rect></svg></button></p>
+<p><button id="safe">Refresh</button></p>
+<form id="pay"><label>Card holder <input id="holder"></label> <button>Pay now</button></form>
+<p id="out">nothing</p>
+<iframe id="frame" title="Other site" width="400" height="160"></iframe>
+<script>
+  const did = (what) => (document.getElementById("out").textContent += ` ${what}`);
+  trash.onclick = () => did("trash");
+  safe.onclick = () => did("safe");
+  pay.onsubmit = (e) => {
+    e.preventDefault();
+    did("pay");
+  };
+  onmessage = (e) => did(e.data);
+  frame.src = `${new URLSearchParams(location.search).get("other") ?? ""}/risky-frame.html`;
+</script>

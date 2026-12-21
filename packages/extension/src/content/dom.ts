@@ -527,6 +527,14 @@ export function findByLabel(label: string): Element | null {
   return matchLabel(label)?.el ?? null;
 }
 
+/** Every visible element in `root` that answers best to a label. */
+export function allLabelled(label: string, root: Element): Element[] {
+  if (root === document.body) return matchLabel(label)?.all ?? [];
+  // the part itself may be the thing: `within` can be the button's own ref
+  const own = isCandidate(root) && labelRank(accName(root), label.trim().replace(/\s+/g, " ")) !== null;
+  return own ? [root] : (matchLabel(label, undefined, root)?.all ?? []);
+}
+
 /** Two links to one address: either will do. */
 function sameLink(a: Element | null, b: Element): boolean {
   return (
@@ -541,11 +549,11 @@ function sameLink(a: Element | null, b: Element): boolean {
  * The visible element that answers best to a label, and all that answer equally well. With `near`, only
  * those in a row, card or section with that text count: the best label among them wins.
  */
-function matchLabel(label: string, near?: string): { el: Element; all: Element[] } | null {
+function matchLabel(label: string, near?: string, root?: Element): { el: Element; all: Element[] } | null {
   const text = label.trim().replace(/\s+/g, " ");
   const ranks = new Map<number, Element[]>();
   let best = Number.POSITIVE_INFINITY;
-  for (const el of controls()) {
+  for (const el of controls(root)) {
     if (!isCandidate(el)) continue;
     // the name first: on a long page nearly every element fails it, and visibility needs layout
     const rank = labelRank(accName(el), text);
@@ -565,7 +573,7 @@ function matchLabel(label: string, near?: string): { el: Element; all: Element[]
   let found: Element | null = null;
   let bestLen = Number.POSITIVE_INFINITY;
   const loose: Element[] = [];
-  for (const el of withText(want)) {
+  for (const el of withText(want, root)) {
     const txt = (el.textContent ?? "").trim();
     if (!txt || txt.length > 300 || !txt.toLowerCase().includes(want)) continue;
     if (near) {

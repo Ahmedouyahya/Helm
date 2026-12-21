@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -9,6 +10,26 @@ mkdirSync(join(root, "scripts"));
 mkdirSync(join(root, ".git"));
 const script = (code: string) => writeFileSync(join(root, "scripts/update.mjs"), code);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+describe("npm run update", () => {
+  it("says so when the branch has nowhere to update from, instead of calling it up to date", () => {
+    const dir = mkdtempSync(join(tmpdir(), "helm-noup-"));
+    try {
+      const git = (...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { cwd: dir });
+      mkdirSync(join(dir, "scripts"));
+      copyFileSync(new URL("../../../scripts/update.mjs", import.meta.url), join(dir, "scripts/update.mjs"));
+      writeFileSync(join(dir, "package.json"), '{"version":"0.1.0"}');
+      git("init", "-q");
+      git("add", ".");
+      git("commit", "-qm", "x");
+      const r = spawnSync(process.execPath, ["scripts/update.mjs", "--check"], { cwd: dir, encoding: "utf8" });
+      expect(r.stderr).toMatch(/✗ This branch has no upstream/);
+      expect(r.status).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("updating from the browser", () => {
   it("runs only from a cloned folder", async () => {

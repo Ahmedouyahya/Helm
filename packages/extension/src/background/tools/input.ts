@@ -10,22 +10,58 @@ import { frameWith } from "../services/await.ts";
 import { readClipboard, writeClipboard } from "../services/clipboard.ts";
 import { trustedClick, trustedDrag, trustedKey, trustedMove, trustedText } from "../services/deep/input.ts";
 import { cancelDownload, downloadLine, listDownloads, outcome, save, waitForDownload } from "../services/downloads.ts";
-import { getTab, pageAfter, send, viewer } from "../services/page.ts";
+import { getTab, pageAfter, send, sendStable, viewer } from "../services/page.ts";
 import { secretFor } from "../services/secrets.ts";
 import { act, aim, normalizeUrl, ok, type Target, target, targetName, wantsTrusted } from "./common.ts";
 import { byAction, type Ctx, say, type ToolSpecs } from "./types.ts";
 
-async function guardRisky(ctx: Ctx, frameId: number, t: Target, verb: string): Promise<void> {
-  if (!store.settings.confirmRisky) return;
-  const d = await send(ctx.tabId, frameId, "describe", t).catch(() => null);
-  if (!d || !isRiskyLabel(d.name)) return;
+interface Checked {
+  frameId: number;
+  t: Target;
+  /** the frame was looked up and what is in it was checked, so the action may go nowhere else */
+  here?: boolean;
+}
+type Asked = { x?: number; y?: number; sends?: boolean };
+
+/** What an action would act on, and the frame it is in: found the way the action itself finds it. */
+async function whatIs(ctx: Ctx, frameId: number, t: Target, o: Asked = {}): Promise<{ frameId: number } & OpResult<"describe">> {
+  const look = async (f: number) => ({ frameId: f, ...(await sendStable(ctx.tabId, f, "describe", { ...t, ...o })) });
+  try {
+    return await look(frameId);
+  } catch (e) {
+    if (!(e instanceof HelmError) || e.code !== "ELEMENT_NOT_FOUND" || frameId || t.ref || !(t.label || t.selector)) throw e;
+    const frame = await frameWith(ctx.tabId, { label: t.label, near: t.near, selector: t.selector }, 0, ctx.signal);
+    if (!frame) throw e;
+    return look(frame);
+  }
+}
+
+/**
+ * With "Ask before risky clicks" on: the user's yes for a button that pays or deletes. A target that cannot
+ * be looked at is not acted on either, and the action then stays in the frame that was looked at.
+ */
+async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): Promise<Checked> {
+  if (!store.settings.confirmRisky) return at;
+  const risky = async () => {
+    const d = await whatIs(ctx, at.frameId, at.t, o);
+    return { ...d, risk: d.names.find(isRiskyLabel) ?? (d.frame ? "something inside a frame" : undefined) };
+  };
+  const d = await risky();
+  const checked = { ...at, frameId: d.frameId, here: true };
+  if (d.risk === undefined) return checked;
   const decision = await requestApproval("risky", ctx.tabId, {
     agent: ctx.agent,
     signal: ctx.signal,
-    reason: `${verb} ${d.role} "${truncate(d.name, 60)}"`,
+    reason: d.frame ? `${verb} ${d.risk}. Helm cannot tell from outside what it is.` : `${verb} ${d.role} "${truncate(d.risk, 60)}"`,
   });
-  if (decision === "deny") throw new HelmError("DENIED", `The user did not allow: ${verb} "${d.name}".`);
+  if (decision === "deny") throw new HelmError("DENIED", `The user did not allow: ${verb} "${d.risk}".`);
+  const now = await risky();
+  if (now.risk !== d.risk || now.frameId !== d.frameId)
+    throw new HelmError("DENIED", "The page changed while the user was deciding, so nothing was done.", "Look at the page and ask again.");
+  return checked;
 }
+
+const PRESSES = /(^|\+)(enter|space| )$/i;
 
 /** Demo mode types and clicks at a human pace unless the call says otherwise. */
 const defaultPace = () => (store.settings.mode === "demo" ? "natural" : "fast");
@@ -38,9 +74,8 @@ export const inputTools = {
     },
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t } = await aim(ctx, a);
+      const { frameId, t, here } = await guardRisky(ctx, await aim(ctx, a), "Click", { x: a.x, y: a.y });
       const hasTarget = Boolean(t.ref || t.selector || t.label);
-      if (hasTarget) await guardRisky(ctx, frameId, t, "Click");
       const pace = a.pace ?? defaultPace();
       const trusted = await wantsTrusted(ctx, a.trusted, frameId);
       if (trusted) {
@@ -63,7 +98,7 @@ export const inputTools = {
         ctx,
         hasTarget ? "click" : "clickAt",
         { ...t, x: a.x, y: a.y, button: a.button, clickCount: a.clickCount, modifiers: a.modifiers, natural: pace === "natural" },
-        { frameId, snapshot: a.snapshot, until: a.until },
+        { frameId, here, snapshot: a.snapshot, until: a.until },
       );
       // the page left before it could describe what was clicked: name it as the call did
       return ok(r.text, r.data?.summary ?? (r.navigated ? `Clicked ${targetName(a) || "the page"} · page navigated` : undefined));
@@ -75,8 +110,8 @@ export const inputTools = {
     scope: "tab",
     caps: (a) => (a.secret !== undefined ? ["secret"] : []),
     async run(a, ctx) {
-      const { frameId, t } = await aim(ctx, a);
-      if (a.submit) await guardRisky(ctx, frameId, t, "Submit");
+      const aimed = await aim(ctx, a);
+      const { frameId, t, here } = a.submit ? await guardRisky(ctx, aimed, "Submit", { sends: true }) : { ...aimed, here: false };
       const pace = a.pace ?? defaultPace();
       // a secret is typed by name: its value goes to the page and nowhere else
       const secret = a.secret === undefined ? undefined : secretFor(a.secret, await typingUrls(ctx.tabId, frameId));
@@ -113,7 +148,7 @@ export const inputTools = {
           ...(hidden ? { shownAs: `the secret "${a.secret}"` } : {}),
           ...secretSites,
         },
-        { frameId, snapshot: a.snapshot, until: a.until },
+        { frameId, here, snapshot: a.snapshot, until: a.until },
       );
       return { text: r.text, summary: r.data?.summary, safeArgs: r.data?.sensitive && !hidden ? { ...a, text: "•••" } : undefined };
     },
@@ -162,7 +197,9 @@ export const inputTools = {
     describe: (a) => say(`Pressing ${a.key}`, `Pressed ${a.key}`),
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t } = await aim(ctx, a);
+      const aimed = await aim(ctx, a);
+      // Enter and Space press a button as a click does, and Enter in a field sends its form
+      const { frameId, t, here } = PRESSES.test(a.key) ? await guardRisky(ctx, aimed, "Press", { sends: true }) : { ...aimed, here: false };
       const trusted = await wantsTrusted(ctx, a.trusted, frameId);
       if (trusted) {
         const on = t.ref || t.selector || t.label ? (await send(ctx.tabId, frameId, "focus", t)).target : undefined;
@@ -174,7 +211,7 @@ export const inputTools = {
         ctx,
         "press",
         { key: a.key, ...t, repeat: a.repeat },
-        { frameId, snapshot: a.snapshot, step: { role: "key", name: a.key }, until: a.until },
+        { frameId, here, snapshot: a.snapshot, step: { role: "key", name: a.key }, until: a.until },
       );
       return ok(r.text, r.data?.summary);
     },
@@ -272,10 +309,13 @@ export const inputTools = {
     redact: (a) => ({ ...a, files: a.files?.map((f) => ({ name: f.name, bytes: base64Size(f.base64) })) }),
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t } = target(a);
       const files = a.files ?? [];
+      const aimed = target(a);
+      // the frame first: the user is told which site gets the files, and they go to no other
+      const { frameId } = await whatIs(ctx, aimed.frameId, aimed.t);
+      const { t } = await guardRisky(ctx, { ...aimed, frameId }, "Upload with");
       await mayUpload(files, frameId, ctx);
-      const r = await act(ctx, "upload", { ...t, files }, { frameId, snapshot: a.snapshot, timeoutMs: 60_000 });
+      const r = await act(ctx, "upload", { ...t, files }, { frameId, here: true, snapshot: a.snapshot, timeoutMs: 60_000 });
       if (r.data) return ok(r.text, r.data.summary?.split("\n")[0]);
       // the page left before it could answer: it did so with the files only if they were attached first
       const names = files.map((f) => f.name).join(", ");

@@ -381,11 +381,12 @@ export const tabTools = {
     describe: say("Opening a window", "Opened a window"),
     scope: "none",
     async run(a, ctx) {
+      const url = a.url ? normalizeUrl(a.url) : undefined;
       const w = await placing(async () => {
         await mayOpen(ctx);
         const made = await chrome.windows
           .create({
-            url: a.url ? normalizeUrl(a.url) : undefined,
+            url,
             incognito: a.incognito,
             width: a.width,
             height: a.height,
@@ -407,6 +408,8 @@ export const tabTools = {
         return made;
       });
       const tab = w?.tabs?.[0];
+      // the address may turn out to be a file: then the user's rule for downloads holds here too
+      if (tab?.id !== undefined && url) (await expectDownloads(tab.id, ctx, url))();
       if (a.incognito && w && !w.incognito)
         return ok(`Opened window ${w.id} (incognito is not allowed for Helm; enable "Allow in Private" for the extension).`);
       return ok(`Opened window ${w?.id}${tab?.id !== undefined ? ` with tab ${tab.id}` : ""}.`);

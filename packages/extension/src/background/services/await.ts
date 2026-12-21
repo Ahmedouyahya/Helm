@@ -76,7 +76,7 @@ export async function waitForPage(tabId: number, ask: WaitAsk, signal: AbortSign
         tabId,
         part.frameId,
         "awaitChange",
-        { any: ask.any, change: ask.change, within: part.within, ms, ...(alerts ? { alerts } : {}) },
+        { any: ask.any, change: ask.change, within: part.within, ms, goOn: !first, ...(alerts ? { alerts } : {}) },
         ms + 5000,
       );
       const inside = frames.map((f) => {

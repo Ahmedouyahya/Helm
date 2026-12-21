@@ -261,8 +261,7 @@ function inUse(t: chrome.tabs.Tab, m: TabMeta): boolean {
       [...store.running.values()].some((r) => r.tabId === id) ||
       [...store.approvals.values()].some((a) => a.tabId === id) ||
       store.watches.some((w) => w.tabId === id) ||
-      store.flowRecording?.tabId === id ||
-      store.flowPaused.some((f) => f.tabId === id) ||
+      store.flowTabs.has(id) ||
       store.downloads.some((d) => d.tabId === id && (d.state === "running" || d.state === "asking")),
   );
 }

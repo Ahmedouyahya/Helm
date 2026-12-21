@@ -53,13 +53,17 @@ export const pageTools = {
       forgetFailure(ctx.tabId);
       const since = Date.now();
       const over = await expectDownloads(ctx.tabId, ctx, from, url);
-      await chrome.tabs.update(ctx.tabId, { url });
       // going to another #part of the same page replaces nothing, so there is no commit to wait for
       const samePage = url.includes("#") && url !== from && url.split("#")[0] === from.split("#")[0];
-      if (!samePage) await waitForCommit(ctx.tabId, before, ctx.signal);
-      const loaded = await waitForLoad(ctx.tabId, NAV_LOAD_TIMEOUT_MS);
-      const note = await arrived(ctx.tabId, loaded);
-      over();
+      let note = "";
+      try {
+        await chrome.tabs.update(ctx.tabId, { url });
+        if (!samePage) await waitForCommit(ctx.tabId, before, ctx.signal);
+        note = await arrived(ctx.tabId, await waitForLoad(ctx.tabId, NAV_LOAD_TIMEOUT_MS));
+      } finally {
+        // also when no page came: left open, the user's own downloads from this site would count as the agent's
+        over();
+      }
       const tab = await getTab(ctx.tabId);
       if (!samePage && (navCount.get(ctx.tabId) ?? 0) === before && tab.url === from && url !== from)
         return ok(`${await noPage(url, ctx.tabId, since)}\nThe tab still shows ${shortUrl(from, 100)}.`, `${shortUrl(url)} was not a page`);

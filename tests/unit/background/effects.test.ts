@@ -84,6 +84,16 @@ describe("new tabs a page asks for", () => {
 });
 
 describe("text a page copies", () => {
+  it("does not keep the same click from opening a tab", async () => {
+    const tab = await newTab();
+    const r = await click(tab, () => {
+      void onPageCopy(tab, "link");
+      onPageOpen(tab, "https://shop.test/both");
+    });
+    expect(r.text).toMatch(/Opened in a new tab: \[\d+\] shop\.test\/both/);
+    expect(r.text).toContain("copied 4 characters");
+  });
+
   it("is written and quoted in the result", async () => {
     const tab = await newTab();
     const r = await click(tab, async () => expect(await onPageCopy(tab, 'A"1\nB')).toBe(true));

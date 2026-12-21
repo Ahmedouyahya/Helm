@@ -134,10 +134,12 @@ chrome.runtime.onMessage.addListener((msg: { helmOpen?: number; helmCopy?: numbe
 
 // ───────── watched pages (browser_watch) ─────────
 
-chrome.runtime.onMessage.addListener((msg: { helmWatch?: number; id?: unknown; lines?: unknown; more?: unknown }, sender) => {
-  if (msg?.helmWatch !== 1 || sender.id !== chrome.runtime.id || sender.tab?.id === undefined || sender.frameId !== 0) return;
-  void onWatchEvent(sender.tab.id, sender.tab.url, msg.id, msg.lines, msg.more);
-});
+chrome.runtime.onMessage.addListener(
+  (msg: { helmWatch?: number; id?: unknown; lines?: unknown; more?: unknown; seen?: unknown }, sender) => {
+    if (msg?.helmWatch !== 1 || sender.id !== chrome.runtime.id || sender.tab?.id === undefined || sender.frameId !== 0) return;
+    void onWatchEvent(sender.tab.id, sender.tab.url, msg.id, msg.lines, msg.more, msg.seen);
+  },
+);
 // a reload or navigation takes the page's watcher (and a flow recorder) with it
 chrome.webNavigation.onCompleted.addListener((d) => {
   if (d.frameId !== 0) return;

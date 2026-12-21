@@ -40,6 +40,8 @@ interface Effects {
   copied?: string;
   copyError?: string;
   pending: Set<Promise<unknown>>;
+  /** a new tab is on its way */
+  opening?: boolean;
 }
 
 const acting = new Map<number, Effects>();
@@ -94,10 +96,11 @@ function track<T>(fx: Effects, work: Promise<T>): Promise<T> {
 export function onPageOpen(tabId: number, url: unknown): void {
   const fx = acting.get(tabId);
   if (!fx) return;
-  if (typeof url !== "string" || !/^https?:\/\//i.test(url) || fx.tabs.length || fx.pending.size) {
+  if (typeof url !== "string" || !/^https?:\/\//i.test(url) || fx.tabs.length || fx.opening) {
     fx.refused++;
     return;
   }
+  fx.opening = true;
   void track(
     fx,
     chrome.tabs.get(tabId).then(async (from) => {

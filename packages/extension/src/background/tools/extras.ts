@@ -58,10 +58,10 @@ export const extraTools = {
     // starting a watch reads a tab, so it needs the tab's grant and its turn; waiting must not hold the tab
     scope: (a) => (a.action === "start" ? "tab" : "none"),
     async run(a, ctx) {
-      if (a.action === "start") return ok(await startWatch(ctx.tabId, ctx.agent, a));
-      if (a.action === "list") return ok(await listWatches());
+      if (a.action === "start") return ok(await startWatch(ctx.tabId, ctx, a));
+      if (a.action === "list") return ok(await listWatches(ctx));
       if (a.action === "stop") {
-        const n = await stopWatches(a.id);
+        const n = await stopWatches(a.id, ctx);
         if (!n && a.id) throw new HelmError("INVALID_ARGS", `There is no watch ${a.id}.`);
         return ok(n ? `Stopped ${n} watch${n === 1 ? "" : "es"}.` : "Nothing was being watched.");
       }
@@ -69,7 +69,7 @@ export const extraTools = {
       if (ctx.batch) throw new HelmError("INVALID_ARGS", "browser_watch wait cannot run inside browser_batch.", "Call it on its own.");
       const seconds = Math.min(a.timeoutSec ?? WATCH_WAIT_DEFAULT_S, WATCH_WAIT_MAX_S);
       ctx.summary("Waiting for something new on a watched page");
-      const text = await waitForWatch(a.id, seconds * 1000, ctx.signal);
+      const text = await waitForWatch(a.id, seconds * 1000, ctx.signal, ctx);
       return ok(text, text.startsWith("Nothing new") ? "Nothing new on watched pages" : "Read changes from watched pages");
     },
   },

@@ -2,6 +2,7 @@ import { HelmError } from "@helm/shared/errors";
 import { abortCheck } from "./cancel.ts";
 import {
   accName,
+  allLabelled,
   clean,
   controls,
   deepQueryAll,
@@ -135,7 +136,7 @@ export interface Awaited {
 }
 
 const ERROR_WORDS =
-  /\b(errors?|fail(?:ed|ure|s)?|invalid|declined|denied|rejected|expired|unable|incorrect|wrong|cannot|can['’]t|could ?n[o'’]t|not (?:found|allowed|available|valid)|try again|erreur|échec|échoué|refusé|impossible|fehler|ungültig|fehlgeschlagen|abgelehnt|inválid[oa]|rechazad[oa]|falló)\b|خطأ|فشل|مرفوض/i;
+  /(?<![\p{L}\p{N}])(?:error(?:e?s)?|fail(?:ed|ure|s)?|invalid|declined|denied|rejected|expired|unable|incorrect|wrong|cannot|can['’]t|could ?n[o'’]t|not (?:found|allowed|available|valid)|try again|erreur|échec|échouée?s?|refusée?s?|impossible|fehler|ungültig|fehlgeschlagen|abgelehnt|inválid[oa]|rechazad[oa]|falló)(?![\p{L}\p{N}])|خطأ|فشل|مرفوض/iu;
 
 /** Texts the page announces to people who cannot see it: alerts, and nothing else. */
 function alerts(): string[] {
@@ -158,20 +159,26 @@ function tryResolve(t: TargetArgs): Element | null {
   }
 }
 
+/** Everything a selector matches in the part looked at, that part itself included. */
+function matching(selector: string, root: Element): Element[] {
+  if (root === document.body) return deepQueryAll(selector);
+  return [...(root.matches(selector) ? [root] : []), ...deepQueryAll(selector, root)];
+}
+
 const textIn = (root: Element): string =>
   root === document.body ? bodyText() : ((root as HTMLElement).innerText ?? root.textContent ?? "").toLowerCase();
 
 function unmet(c: Until, root: Element | null, text: () => string): string {
   if (c.url && !urlMatches(c.url)) return `the address is ${location.href}`;
   if (!root) return c.textGone && !c.text && !c.selector && !c.label ? "" : "the part to look in is not on the page";
-  if (c.selector && !deepQueryAll(c.selector).some((el) => (root === document.body || root.contains(el)) && isVisible(el)))
-    return `nothing visible matches ${c.selector}`;
+  if (c.selector && !matching(c.selector, root).some((el) => isVisible(el))) return `nothing visible matches ${c.selector}`;
   if (c.text && !text().includes(c.text.toLowerCase())) return `"${c.text}" is not on the page`;
   if (c.textGone && text().includes(c.textGone.toLowerCase())) return `"${c.textGone}" is still on the page`;
   if (c.label) {
-    const el = tryResolve({ label: c.label });
-    if (!el || !(root === document.body || root.contains(el))) return `nothing called "${c.label}" is there`;
-    if (isDisabled(el)) return `"${c.label}" is there but disabled`;
+    // any one of that name will do: which of several is meant is a question for the click, not for the wait
+    const all = allLabelled(c.label, root);
+    if (!all.length) return `nothing called "${c.label}" is there`;
+    if (all.every(isDisabled)) return `"${c.label}" is there but disabled`;
   }
   return "";
 }
@@ -187,8 +194,8 @@ function linesIn(root: Element): string[] {
 
 /** The smallest visible element that shows the condition. */
 function spot(c: Until, root: Element): Element | null {
-  if (c.selector) return deepQueryAll(c.selector).find((el) => isVisible(el)) ?? null;
-  if (c.label) return tryResolve({ label: c.label });
+  if (c.selector) return matching(c.selector, root).find((el) => isVisible(el)) ?? null;
+  if (c.label) return allLabelled(c.label, root).find((el) => !isDisabled(el)) ?? null;
   if (!c.text) return null;
   const want = c.text.toLowerCase();
   let at: Element = root;
@@ -224,6 +231,9 @@ function show(el: Element): void {
   void overlay.point(el, "Seen").catch(() => {});
 }
 
+/** What the part looked like when the last look for a change ended, for a wait that takes several. */
+let lastLook: { within?: string; lines: Map<string, number>; there: boolean } | null = null;
+
 /** Wait until one of `any` holds, or something in the region changes when `change` is asked for. */
 export async function awaitChange(a: {
   any: Until[];
@@ -231,9 +241,14 @@ export async function awaitChange(a: {
   within?: string;
   ms: number;
   alerts?: string[];
+  /** the wait began earlier: what changed between two looks counts too */
+  goOn?: boolean;
 }): Promise<Awaited & { alerts: string[] }> {
   const known = new Set(a.alerts ?? alerts());
-  const before = a.change ? count(linesIn(region(a.within) ?? document.createElement("i"))) : null;
+  const start = region(a.within);
+  const earlier = a.goOn && lastLook && lastLook.within === a.within ? lastLook : null;
+  const before = a.change ? (earlier ?? { within: a.within, lines: count(start ? linesIn(start) : []), there: Boolean(start) }) : null;
+  lastLook = before;
   let why = "";
   const seen = await untilSeen((): Awaited | null => {
     const root = region(a.within);
@@ -246,10 +261,12 @@ export async function awaitChange(a: {
       if (el) show(el);
       return { met: i, why: "", ...(el ? { where: part(el) } : {}) };
     }
-    if (before && root) {
+    if (before && !root) {
+      if (before.there) return { met: a.any.length, why: "", where: ["- the part you watch is no longer on the page"] };
+    } else if (before && root) {
       const now = linesIn(root);
       const added: string[] = [];
-      const left = new Map(before);
+      const left = new Map(before.lines);
       for (const l of now) {
         const n = left.get(l) ?? 0;
         if (n) left.set(l, n - 1);

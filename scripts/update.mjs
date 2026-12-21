@@ -34,8 +34,9 @@ if (!existsSync(join(root, ".git")))
 
 const before = version();
 if (!run("git", ["fetch", "--quiet"], true).ok) fail("git fetch failed (no network, or no remote).");
-const behind = Number(run("git", ["rev-list", "--count", "HEAD..@{upstream}"], true).out);
-if (Number.isNaN(behind)) fail("This branch has no upstream to update from. Check out main, or set one with git branch --set-upstream-to.");
+const count = run("git", ["rev-list", "--count", "HEAD..@{upstream}"], true);
+if (!count.ok) fail("This branch has no upstream to update from. Check out main, or set one with git branch --set-upstream-to.");
+const behind = Number(count.out);
 if (!behind) {
   console.log(`✓ Helm ${before} is up to date.`);
   process.exit(0);

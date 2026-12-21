@@ -1,0 +1,9 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Inside</title>
+<button id="gone">Delete account</button>
+<label>Attach here <input type="file" id="file"></label>
+<script>
+  gone.onclick = () => parent.postMessage("gone", "*");
+  file.onchange = () => parent.postMessage(`file:${file.files[0].name}`, "*");
+</script>

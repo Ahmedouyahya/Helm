@@ -32,6 +32,9 @@ export function App() {
   const setView = useStore((s) => s.setView);
   const hasActivity = useStore((s) => s.activity.length > 0);
   const eco = state?.settings.mode === "eco";
+  // once opened, the chat stays: a reply goes on, and stays stoppable, while the user looks at another view
+  const [chat, setChat] = useState(false);
+  if (view === "chat" && !chat) setChat(true);
   useEffect(() => {
     document.documentElement.classList.toggle("eco", eco);
   }, [eco]);
@@ -56,10 +59,12 @@ export function App() {
             <Approvals />
             <main className="relative flex min-h-0 flex-1 flex-col">
               {view === "activity" && <ActivityFeed />}
-              {view === "chat" && (
-                <Suspense fallback={<div className="flex-1" />}>
-                  <ChatView />
-                </Suspense>
+              {chat && (
+                <div className={view === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+                  <Suspense fallback={<div className="flex-1" />}>
+                    <ChatView />
+                  </Suspense>
+                </div>
               )}
               {view === "flows" && <FlowsView />}
               {view === "tabs" && <TabsView />}

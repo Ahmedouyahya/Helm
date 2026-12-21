@@ -15,8 +15,12 @@ interface Active {
   changedAt: number;
   /** when the pending check was first asked for, so a page that never goes quiet is still read */
   dueSince: number;
-  /** how many times each line has been on the page at once: a line is news when it shows up more often than ever before */
-  seen: Map<string, number>;
+  /**
+   * How many times each line has been on the page at once: a line is news when it shows up more often than
+   * ever before. Lines are kept as short hashes, which the worker keeps too, so that a page which reloads
+   * itself is compared with what it was and not with nothing.
+   */
+  seen: Map<number, number>;
   selector?: string;
   contains?: string;
 }
@@ -56,21 +60,32 @@ function textNodes(root: Element): string[] {
   return out;
 }
 
-function countLines(lines: string[]): Map<string, number> {
-  const n = new Map<string, number>();
-  for (const l of lines) n.set(l, (n.get(l) ?? 0) + 1);
+/** FNV-1a, 32 bits. */
+function hash(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+}
+
+function count(hashes: number[]): Map<number, number> {
+  const n = new Map<number, number>();
+  for (const h of hashes) n.set(h, (n.get(h) ?? 0) + 1);
   return n;
 }
 
 /** The lines that are on the page more often than they have ever been: a second "ok" is news, a re-render is not. */
 function remember(w: Active, lines: string[]): string[] {
-  const now = countLines(lines);
+  const now = new Map<number, { line: string; n: number }>();
+  for (const line of lines) {
+    const h = hash(line);
+    now.set(h, { line, n: (now.get(h)?.n ?? 0) + 1 });
+  }
   const added: string[] = [];
-  for (const [l, n] of now) {
-    const before = w.seen.get(l) ?? 0;
+  for (const [h, { line, n }] of now) {
+    const before = w.seen.get(h) ?? 0;
     if (n <= before) continue;
-    w.seen.set(l, n);
-    for (let i = before; i < n; i++) added.push(l);
+    w.seen.set(h, n);
+    for (let i = before; i < n; i++) added.push(line);
   }
   if (w.seen.size > SEEN_MAX) {
     // forget the oldest lines that are no longer on the page; those still there would only be reported again
@@ -86,6 +101,7 @@ function check(id: string): void {
   const w = active.get(id);
   if (!w) return;
   let added = remember(w, linesOf(w.selector).lines);
+  const seen = added.map(hash);
   const needle = w.contains?.toLowerCase();
   if (needle) added = added.filter((l) => l.toLowerCase().includes(needle));
   if (!added.length) return;
@@ -93,7 +109,7 @@ function check(id: string): void {
     .slice(0, WATCH_LIMITS.lines)
     .map((l) => (l.length > WATCH_LIMITS.lineChars ? `${l.slice(0, WATCH_LIMITS.lineChars)}…` : l));
   try {
-    void chrome.runtime.sendMessage({ helmWatch: 1, id, lines, more: added.length - lines.length }).catch(() => {});
+    void chrome.runtime.sendMessage({ helmWatch: 1, id, lines, more: added.length - lines.length, seen }).catch(() => {});
   } catch {
     // the extension was reloaded: this script is orphaned, stop observing
     watchStop({ id });
@@ -128,8 +144,15 @@ async function keepLive(): Promise<void> {
   keeping = false;
 }
 
-/** Start (or restart) a watch in this document. What is on the page now is the baseline, not news. */
-export function watchStart(a: { id: string; selector?: string; contains?: string }): { found: boolean; lines: number } {
+/**
+ * Start (or restart) a watch in this document. What is on the page now is the baseline, not news; unless
+ * `base` says what was there before the page was loaded again: then what it did not have is news.
+ */
+export function watchStart(a: { id: string; selector?: string; contains?: string; base?: number[] }): {
+  found: boolean;
+  lines: number;
+  seen: number[];
+} {
   watchStop({ id: a.id });
   const now = linesOf(a.selector);
   const w: Active = {
@@ -142,7 +165,7 @@ export function watchStart(a: { id: string; selector?: string; contains?: string
     pending: false,
     changedAt: 0,
     dueSince: 0,
-    seen: countLines(now.lines),
+    seen: count(a.base ?? now.lines.map(hash)),
     selector: a.selector,
     contains: a.contains,
   };
@@ -150,7 +173,11 @@ export function watchStart(a: { id: string; selector?: string; contains?: string
   w.observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
   active.set(a.id, w);
   void keepLive();
-  return { found: now.found, lines: now.lines.length };
+  if (a.base) {
+    w.changedAt = w.dueSince = Date.now();
+    void settle(a.id, w);
+  }
+  return { found: now.found, lines: now.lines.length, seen: now.lines.slice(0, SEEN_MAX).map(hash) };
 }
 
 export function watchStop(a: { id?: string }): number {

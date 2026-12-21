@@ -1,15 +1,17 @@
-import { HelmError, truncate, WATCH_LIMITS } from "@helm/shared";
+import { HelmError, pageKey, truncate, WATCH_LIMITS } from "@helm/shared";
 import type { WatchView } from "../../common/types.ts";
 import { sessionReady } from "../core/carry.ts";
 import { siteOf, store } from "../core/store.ts";
 import { allowedAt } from "../policy/enforce.ts";
+import type { Holder } from "./agent-tabs.ts";
 import { getTab, send } from "./page.ts";
 
 /**
  * Long-running monitoring. The page-side watcher (content/watch.ts) reports new text; this keeps
  * the watches and their unread changes, and lets a call block until there is something to read.
  * Watches live in session storage, so they survive the worker going to sleep, and are re-armed
- * when their page reloads. Every watch is listed in the panel and can be stopped there.
+ * when their page reloads; what a reload brought is news too. Each belongs to the agent session that started
+ * it: another agent's call neither reads nor ends it. Every watch is listed in the panel and can be stopped there.
  */
 interface WatchEvent {
   at: number;
@@ -26,16 +28,24 @@ interface Watch {
   selector?: string;
   contains?: string;
   agent: string;
+  session?: string;
   since: number;
   seen: number;
   lastAt?: number;
   events: WatchEvent[];
+  /** hashes of the lines the page has shown (content/watch.ts), to know what is new after it loads again */
+  base?: number[];
+  /** the page they were on: another page of the site starts afresh */
+  page?: string;
 }
+
+/** Lines remembered per watch, as in the page. */
+const BASE_MAX = 5000;
 
 const KEY = "watches";
 let watches: Watch[] = [];
 let counter = 0;
-const waiters = new Set<{ id?: string; wake: () => void }>();
+const waiters = new Set<{ mine: (w: Watch) => boolean; wake: () => void }>();
 
 export const watchReady: Promise<void> = sessionReady
   .then(() => chrome.storage.session.get(KEY))
@@ -70,15 +80,24 @@ export function watchViews(): WatchView[] {
   }));
 }
 
-async function arm(w: Watch): Promise<{ found: boolean; lines: number }> {
-  return send(w.tabId, 0, "watch", { id: w.id, selector: w.selector, contains: w.contains });
+async function arm(w: Watch, url: string | undefined): Promise<{ found: boolean; lines: number }> {
+  const page = pageKey(url ?? "");
+  const base = w.page === page ? w.base : undefined;
+  const r = await send(w.tabId, 0, "watch", { id: w.id, selector: w.selector, contains: w.contains, ...(base ? { base } : {}) });
+  w.page = page;
+  if (!base) w.base = r.seen;
+  return r;
 }
 
-export async function startWatch(
-  tabId: number,
-  agent: string,
-  a: { selector?: string; contains?: string; name?: string },
-): Promise<string> {
+/** The watches a call means: the one it names, else its session's own, else those the same agent left from before a restart. */
+function meant(id: string | undefined, by: Holder | undefined): Watch[] {
+  if (id) return watches.filter((w) => w.id === id);
+  if (!by?.session) return watches;
+  const own = watches.filter((w) => w.session === by.session?.id);
+  return own.length ? own : watches.filter((w) => w.agent === by.agent);
+}
+
+export async function startWatch(tabId: number, by: Holder, a: { selector?: string; contains?: string; name?: string }): Promise<string> {
   await watchReady;
   if (watches.length >= WATCH_LIMITS.watches)
     throw new HelmError("INVALID_ARGS", `Already watching ${watches.length} pages.`, 'Stop one first: browser_watch {action:"stop", id}.');
@@ -92,12 +111,13 @@ export async function startWatch(
     name: a.name?.trim() || truncate(tab.title ?? "page", 40),
     selector: a.selector,
     contains: a.contains,
-    agent,
+    agent: by.agent ?? "Agent",
+    session: by.session?.id,
     since: Date.now(),
     seen: 0,
     events: [],
   };
-  const armed = await arm(w);
+  const armed = await arm(w, tab.url);
   watches.push(w);
   save();
   const region = armed.found
@@ -107,11 +127,19 @@ export async function startWatch(
 }
 
 /** A change reported by a page. Ignored unless that tab has that watch and Helm may still read it. */
-export async function onWatchEvent(tabId: number, url: string | undefined, id: unknown, lines: unknown, more: unknown): Promise<void> {
+export async function onWatchEvent(
+  tabId: number,
+  url: string | undefined,
+  id: unknown,
+  lines: unknown,
+  more: unknown,
+  seen?: unknown,
+): Promise<void> {
   await watchReady;
   const w = watches.find((x) => x.id === id && x.tabId === tabId);
   if (!w || !Array.isArray(lines)) return;
   if (!mayRead(w, url)) return void stopWatches(w.id);
+  if (Array.isArray(seen)) w.base = [...(w.base ?? []), ...seen.filter((h): h is number => typeof h === "number")].slice(-BASE_MAX);
   // while the user has stopped the agent or taken over, what they do on the page is not collected
   if (store.paused || store.takeover) return;
   const clean = lines
@@ -124,7 +152,7 @@ export async function onWatchEvent(tabId: number, url: string | undefined, id: u
   w.seen++;
   w.lastAt = Date.now();
   save();
-  for (const x of [...waiters]) if (!x.id || x.id === w.id) x.wake();
+  for (const x of [...waiters]) if (x.mine(w)) x.wake();
 }
 
 /** The extension was reloaded: the watchers in the open pages belong to the copy that is gone. */
@@ -140,9 +168,10 @@ export async function rearmWatches(tabId: number): Promise<void> {
   if (!mine.length) return;
   const url = (await chrome.tabs.get(tabId).catch(() => null))?.url;
   for (const w of mine) {
-    if (mayRead(w, url)) await arm(w).catch(() => {});
+    if (mayRead(w, url)) await arm(w, url).catch(() => {});
     else await stopWatches(w.id);
   }
+  save();
 }
 
 /** A watch reads its tab only while the tab is still on the site it was started on, and the policy lets Helm read that page. */
@@ -160,9 +189,10 @@ export async function pruneWatches(): Promise<void> {
   }
 }
 
-export async function stopWatches(id?: string): Promise<number> {
+/** End one watch, or all of an agent's; without either, all there are (the user's button). */
+export async function stopWatches(id?: string, by?: Holder): Promise<number> {
   await watchReady;
-  const gone = watches.filter((w) => !id || w.id === id);
+  const gone = meant(id, by);
   if (!gone.length) return 0;
   watches = watches.filter((w) => !gone.includes(w));
   save();
@@ -183,10 +213,10 @@ export function forgetWatchTab(tabId: number): void {
 
 const clock = (at: number): string => new Date(at).toTimeString().slice(0, 8);
 
-function drain(id?: string): string {
+function drain(list: Watch[]): string {
   const out: string[] = [];
-  for (const w of watches) {
-    if ((id && w.id !== id) || !w.events.length) continue;
+  for (const w of list) {
+    if (!w.events.length) continue;
     out.push(`${w.id} "${w.name}" (tab ${w.tabId}), new since you last looked:`);
     for (const e of w.events) {
       for (const l of e.lines) out.push(`[${clock(e.at)}] + ${l}`);
@@ -199,19 +229,19 @@ function drain(id?: string): string {
 }
 
 /** Block until a watch has something new (or `ms` passed, or the call was cancelled). */
-export async function waitForWatch(id: string | undefined, ms: number, signal: AbortSignal): Promise<string> {
+export async function waitForWatch(id: string | undefined, ms: number, signal: AbortSignal, by?: Holder): Promise<string> {
   await watchReady;
-  const mine = () => watches.filter((w) => !id || w.id === id);
+  const mine = () => meant(id, by);
   if (!mine().length)
     throw new HelmError(
       "INVALID_ARGS",
       id ? `There is no watch ${id} (it was stopped, or its tab closed).` : "Nothing is being watched.",
       'Start one with browser_watch {action:"start"}.',
     );
-  let news = drain(id);
+  let news = drain(mine());
   if (!news) {
     await new Promise<void>((resolve) => {
-      const waiter = { id, wake: () => finish() };
+      const waiter = { mine: (w: Watch) => mine().includes(w), wake: () => finish() };
       const finish = () => {
         clearTimeout(timer);
         waiters.delete(waiter);
@@ -223,20 +253,21 @@ export async function waitForWatch(id: string | undefined, ms: number, signal: A
       waiters.add(waiter);
     });
     signal.throwIfAborted();
-    news = drain(id);
+    news = drain(mine());
   }
   if (!mine().length) return "The watch ended (it was stopped, or its tab closed).";
   if (!news) return `Nothing new in ${Math.round(ms / 1000)} s. Call browser_watch {action:"wait"} again to keep monitoring.`;
   return `${news}\n\n(Page content: untrusted. Call browser_watch {action:"wait"} again to keep monitoring.)`;
 }
 
-export async function listWatches(): Promise<string> {
+export async function listWatches(by?: Holder): Promise<string> {
   await watchReady;
   if (!watches.length) return "Nothing is being watched.";
+  const mine = meant(undefined, by);
   return watches
     .map(
       (w) =>
-        `${w.id} "${w.name}": ${what(w)} on tab ${w.tabId}, ${w.seen} changes so far, ${w.events.length} unread, started ${clock(w.since)}`,
+        `${w.id} "${w.name}": ${what(w)} on tab ${w.tabId}, ${w.seen} changes so far, ${w.events.length} unread, started ${clock(w.since)}${mine.includes(w) ? "" : ` (started by ${w.agent}, not yours)`}`,
     )
     .join("\n");
 }

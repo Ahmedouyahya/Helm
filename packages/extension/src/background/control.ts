@@ -29,7 +29,7 @@ export function setTakeover(on: boolean): void {
     dropAsks();
   }
   // the agent's next result on each of its tabs says the page may have changed under it
-  else for (const m of store.tabs.values()) if (m.owned || m.grantOnce) m.resumeNote = true;
+  else for (const m of store.tabs.values()) if (m.owned || m.grantOnce || m.lease) m.resumeNote = true;
   refresh();
 }
 

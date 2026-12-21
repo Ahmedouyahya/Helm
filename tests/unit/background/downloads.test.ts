@@ -42,6 +42,26 @@ describe("whose download it is", () => {
   });
 });
 
+it("an address that does not load leaves nothing behind that would claim the user's files", async () => {
+  bg.ownedTab({ id: 19, url: "https://gone.test/orders" });
+  const { update } = fake.chrome.tabs;
+  fake.chrome.tabs.update = async () => {
+    throw new Error("the browser refused");
+  };
+  const go = executor.execute("browser_navigate", { url: "https://gone.test/x", tabId: 19 }, { id: "nav", session: A });
+  await expect(go).rejects.toThrow();
+  fake.chrome.tabs.update = update;
+  const now = Date.now;
+  Date.now = () => now() + 60_000;
+  try {
+    fake.addDownload({ referrer: "https://gone.test/orders", url: "https://gone.test/mine.pdf" });
+    await tick(5);
+  } finally {
+    Date.now = now;
+  }
+  expect(store.downloads).toEqual([]);
+});
+
 describe("wait", () => {
   it("returns a file that finished before the call", async () => {
     await acted();

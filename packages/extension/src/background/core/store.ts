@@ -90,6 +90,8 @@ class Store {
   /** flow recording and paused runs, as the panel shows them (kept current by services/flows.ts) */
   flowRecording: FlowRecordingView | null = null;
   flowPaused: FlowPauseView[] = [];
+  /** tabs of every recording and paused run, also those a step opened */
+  flowTabs = new Set<number>();
   /** a newer Helm, as the panel shows it (kept current by services/update.ts) */
   update: UpdateState = {};
   conn: ConnState = { status: "disconnected", port: DEFAULT_SETTINGS.port, everConnected: false, since: Date.now() };

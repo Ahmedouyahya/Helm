@@ -70,6 +70,18 @@
 
 ### Fixed
 
+- **"Ask before risky clicks" could be bypassed.** A button inside a frame, a click by position, a click on the icon inside a button, Enter on a button or in a form that pays, and an upload to such a button were not asked about. They are now, the action stays in the frame that was checked, and it is dropped when the page changed while you decided. A click by position on a frame is always asked about, because Helm cannot see from outside what is there.
+- **The upload question names the site the file goes to**, also when that is a frame from another site.
+- **A window opened on a file obeys the download rule.** With downloads set to never it was saved.
+- **A yes for a sensitive page no longer covers the cookies of another sensitive site** asked for at the same moment. Each gets its own question.
+- **A page that could not be opened left your own downloads from that site counted as the agent's**, so the download rule could cancel them.
+- **Watches belong to the agent that started them.** Waiting or stopping without an id read or ended the watches of every agent. News that comes with a page reload is reported too.
+- **Waits** know errors in French, Spanish, German, Arabic and more, no longer see "error" inside longer words, accept any of several controls with the same name, keep to the part of the page they were given, and count that part going away as a change.
+- **Typing in the same field of two tabs kept one step** in a recorded flow, and a flow's other tabs could be closed as unused.
+- **A click that copies a link and opens a tab** did only the first.
+- **`npm run update` said "up to date"** on a branch that has nowhere to update from.
+- **Chat.** Starting a new chat during a reply brought the old one back, a forgotten key worked until the panel closed, a reply was lost when you looked at another view, and an empty reply made every later message fail.
+- After you took over, the note that the page may have changed was missing on tabs of sites you allowed.
 - **Flows did the wrong thing.** A step on the third "Delete" was replayed on the first one; steps on buttons without a name or in a frame were lost or failed; long names were never found again; a flow run from the panel on your own tab was always refused; a corrected password step was stored in clear text. Your own recordings doubled clicks on labels and the submit after Enter, and missed rich-text editors, shadow DOM, frames and file fields.
 - Watched background tabs keep their own polling on time. Browsers slow it down to once a minute.
 - A build replaces the extension folder only when it is complete, so a failed one no longer leaves the browser without an extension.

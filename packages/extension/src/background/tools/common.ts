@@ -63,6 +63,8 @@ export interface ActOpts {
   /** a change to wait for once the action is done */
   until?: string;
   frameId?: number;
+  /** act in that frame or not at all: it is the one that was checked, or that the user said yes to */
+  here?: boolean;
   snapshot?: boolean | "full";
   timeoutMs?: number;
 }
@@ -77,7 +79,7 @@ async function sendAction<K extends ContentOp>(ctx: Ctx, op: K, args: OpArgs<K>,
     return await send(ctx.tabId, o.frameId ?? 0, op, args, timeout);
   } catch (e) {
     const t = (args ?? {}) as Target;
-    if (!(e instanceof HelmError) || e.code !== "ELEMENT_NOT_FOUND" || o.frameId || t.ref || !(t.label || t.selector)) throw e;
+    if (!(e instanceof HelmError) || e.code !== "ELEMENT_NOT_FOUND" || o.frameId || o.here || t.ref || !(t.label || t.selector)) throw e;
     const frame = await frameWith(ctx.tabId, { label: t.label, near: t.near, selector: t.selector }, 0, ctx.signal);
     if (!frame) throw e;
     return send(ctx.tabId, frame, op, args, timeout);

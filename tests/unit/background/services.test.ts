@@ -252,6 +252,21 @@ describe("approvals", () => {
     approvals.decide(card?.id ?? "", "once");
     expect(await second).toBe("once");
   });
+
+  it("asks about a page and about the cookies of another host separately", async () => {
+    const t = bg.ownedTab();
+    const page = approvals.requestApproval("sensitive", t.id, { reason: "bank.test is on your sensitive-sites list." });
+    const cookies = approvals.requestApproval("sensitive", t.id, { reason: "Cookies of mail.test (on your sensitive-sites list)." });
+    const same = approvals.requestApproval("sensitive", t.id, { reason: "bank.test is on your sensitive-sites list." });
+    await tick();
+    const cards = [...store.approvals.values()];
+    expect(cards).toHaveLength(2);
+    approvals.decide(cards.find((c) => c.reason?.startsWith("bank"))?.id ?? "", "once");
+    expect(await Promise.all([page, same])).toEqual(["once", "once"]);
+    expect(store.approvals.size).toBe(1);
+    approvals.decide(cards.find((c) => c.reason?.startsWith("Cookies"))?.id ?? "", "deny");
+    expect(await cookies).toBe("deny");
+  });
 });
 
 describe("browser_cdp blocklist", () => {

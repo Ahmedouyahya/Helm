@@ -108,6 +108,7 @@ function publish(): void {
         lost: rec.lost,
       } satisfies FlowRecordingView)
     : null;
+  store.flowTabs = new Set([...recordings, ...paused].flatMap((r) => r.tabs));
   store.flowPaused = paused.map((p): FlowPauseView => {
     const f = find(p.flow);
     // a hand-off pause resumes after the hand-off, but the card is about the hand-off itself
@@ -294,6 +295,7 @@ export function onTabOpened(tabId: number, opener: number | undefined): void {
   if (rec && !rec.tabs.includes(tabId)) {
     rec.tabs.push(tabId);
     void saveSession();
+    publish();
   }
   for (const tabs of running.values()) if (tabs.includes(opener) && !tabs.includes(tabId)) tabs.push(tabId);
 }
@@ -331,6 +333,7 @@ export function onUserStep(tabId: number, s: UserStep): void {
     last &&
     "tool" in last &&
     last.tool === step.tool &&
+    (last.tab ?? 0) === Math.max(0, rec.tabs.indexOf(tabId)) &&
     (["label", "near", "selector"] as const).every((k) => last.args[k] === step.args[k]);
   let step: FlowStep | null = null;
   if (s.kind === "click") step = act("browser_click", {});
@@ -753,7 +756,7 @@ export async function runEach(name: string, c: RunCtx, rest: Rest): Promise<{ te
       },
     );
     if (!r.done) return { done: false, text: [...lines, r.text].join("\n") };
-    lines.push(`Run ${done + 1} of ${total} ✓ ${truncate(shownValues(vars), 60)}`);
+    lines.push(`Run ${done + 1} of ${total} ✓ ${truncate(shownValues(vars), 60)}`.trimEnd());
     sets = later;
   }
   return { done: true, text: `${lines.join("\n")}\nFlow "${f.name}" done ${total} times.` };
@@ -842,7 +845,13 @@ export async function resumeFlow(
   const f = need(p.flow);
   let from = p.next;
   const step = f.steps[from];
-  const replace = p.failed ? o.replace : undefined;
+  if (o.replace && !p.failed)
+    throw new HelmError(
+      "INVALID_ARGS",
+      `Run ${p.run} did not stop at a failed step, so there is none to replace: it waits for your part.`,
+      `Do that part, then call browser_flow {action:"resume", run:"${p.run}"}.`,
+    );
+  const replace = o.replace;
   if (replace && !TOOLS.has(replace.tool))
     throw new HelmError("INVALID_ARGS", "That step cannot be saved into a flow.", `Use one of ${FLOW_TOOLS.join(", ")}.`);
   if (!replace && o.skip && p.failed) {

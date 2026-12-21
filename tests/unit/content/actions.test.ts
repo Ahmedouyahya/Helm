@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { installLayout } from "../../support/jsdom.ts";
 
 installLayout();
-const { click, hover, press, select, type } = await import("../../../packages/extension/src/content/actions/index.ts");
+const { click, hover, press, select, type, whatIs } = await import("../../../packages/extension/src/content/actions/index.ts");
 const { clipToViewport } = await import("../../../packages/extension/src/content/actions/pointer.ts");
 const { buttonsMask, moveFocus } = await import("../../../packages/extension/src/content/input.ts");
 const { buildSnapshot } = await import("../../../packages/extension/src/content/snapshot.ts");
@@ -31,6 +31,19 @@ describe("mouse buttons", () => {
     document.getElementById("b")?.addEventListener("mousedown", (e) => seen.push(e.buttons));
     await click({ ref: ref("#b"), button: "right" });
     expect(seen).toEqual([2]);
+  });
+});
+
+describe("what an action is about to press", () => {
+  it("names the control an icon is in, and the button that sends the form", async () => {
+    page('<button aria-label="Delete draft"><b id="i">x</b></button><form><input id="q" aria-label="Name"><button>Pay now</button></form>');
+    expect((await whatIs({ selector: "#i" })).names).toContain("Delete draft");
+    expect((await whatIs({ selector: "#q" })).names).toEqual(["Name", "Name"]);
+    expect((await whatIs({ selector: "#q", sends: true })).names).toContain("Pay now");
+    document.querySelector("button")?.focus();
+    expect((await whatIs({})).names).toContain("Delete draft");
+    page('<iframe id="f" title="Shop"></iframe>');
+    expect(await whatIs({ selector: "#f" })).toMatchObject({ frame: true });
   });
 });
 

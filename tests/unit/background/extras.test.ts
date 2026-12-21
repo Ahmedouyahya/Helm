@@ -112,6 +112,8 @@ describe("secrets", () => {
 
 describe("watches", () => {
   const signal = () => new AbortController().signal;
+  const holder = (id: string, label = "Agent") => ({ agent: label, session: { id, label } });
+  const me = holder("s1");
   beforeEach(async () => {
     await watch.stopWatches();
     fake.respond(async () => ({ ok: true, data: { found: true, lines: 3 } }));
@@ -119,7 +121,7 @@ describe("watches", () => {
 
   it("queues what the page reports and hands it to the next wait, once", async () => {
     const t = ownedTab({ url: "https://chat.test/", title: "Chat" });
-    const started = await watch.startWatch(t.id, "Agent", { name: "inbox" });
+    const started = await watch.startWatch(t.id, me, { name: "inbox" });
     const id = /as (w\d+)/.exec(started)?.[1];
     expect(store.watches).toMatchObject([{ id, name: "inbox", tabId: t.id, pending: 0 }]);
     await watch.onWatchEvent(t.id, t.url, id, ["Ada: hello", 7, "Bob: hi"], 2);
@@ -134,7 +136,7 @@ describe("watches", () => {
 
   it("wakes a blocked wait when a change arrives, and ends it when the call is cancelled", async () => {
     const t = ownedTab({ url: "https://chat.test/" });
-    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, "Agent", {}))?.[1];
+    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, me, {}))?.[1];
     const waiting = watch.waitForWatch(id, 5000, signal());
     await tick(10);
     await watch.onWatchEvent(t.id, t.url, id, ["new message"], 0);
@@ -149,7 +151,7 @@ describe("watches", () => {
   it("ignores reports for unknown watches or other tabs, and drops a watch whose tab lost its grant", async () => {
     const t = ownedTab({ url: "https://chat.test/" });
     const other = ownedTab({ url: "https://other.test/" });
-    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, "Agent", {}))?.[1];
+    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, me, {}))?.[1];
     await watch.onWatchEvent(other.id, other.url, id, ["forged"], 0);
     await watch.onWatchEvent(t.id, t.url, "w999", ["forged"], 0);
     expect(store.watches[0]?.pending).toBe(0);
@@ -160,7 +162,7 @@ describe("watches", () => {
 
   it("does not follow its tab to another site, and collects nothing while the user has stopped the agent", async () => {
     const t = ownedTab({ url: "https://chat.test/" });
-    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, "Agent", {}))?.[1];
+    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, me, {}))?.[1];
     store.paused = true;
     await watch.onWatchEvent(t.id, t.url, id, ["typed while paused"], 0);
     store.paused = false;
@@ -168,17 +170,57 @@ describe("watches", () => {
     // the same tab, now on a different site
     await watch.onWatchEvent(t.id, "https://bank.test/", id, ["balance 1,000"], 0);
     expect(store.watches).toEqual([]);
-    const again = /as (w\d+)/.exec(await watch.startWatch(t.id, "Agent", {}))?.[1];
+    const again = /as (w\d+)/.exec(await watch.startWatch(t.id, me, {}))?.[1];
     expect(again).toBeTruthy();
     (fake.tabs.get(t.id) as { url: string }).url = "https://elsewhere.test/";
     await watch.rearmWatches(t.id);
     expect(store.watches).toEqual([]);
   });
 
+  it("gives each agent its own news, and lets it end only its own watches", async () => {
+    const [a, b] = [ownedTab({ url: "https://a.test/" }), ownedTab({ url: "https://b.test/" })];
+    const other = holder("s2", "Other");
+    const mine = /as (w\d+)/.exec(await watch.startWatch(a.id, me, {}))?.[1];
+    const theirs = /as (w\d+)/.exec(await watch.startWatch(b.id, other, {}))?.[1];
+    const waiting = watch.waitForWatch(undefined, 60, signal(), me);
+    await tick(5);
+    await watch.onWatchEvent(b.id, b.url, theirs, ["for the other one"], 0);
+    expect(await waiting).toMatch(/Nothing new/);
+    expect(await watch.waitForWatch(undefined, 20, signal(), other)).toContain("for the other one");
+    expect(await watch.listWatches(me)).toMatch(/started by Other, not yours/);
+    expect(await watch.stopWatches(undefined, me)).toBe(1);
+    expect(store.watches.map((w) => w.id)).toEqual([theirs]);
+    // the same agent after a restart has a new session, and finds what it left
+    await watch.stopWatches(theirs);
+    await watch.startWatch(a.id, me, {});
+    expect(await watch.stopWatches(undefined, holder("s3"))).toBe(1);
+    expect(mine).toBeTruthy();
+  });
+
+  it("tells a page that loads again what it had shown, and another page of the site nothing", async () => {
+    const t = ownedTab({ url: "https://shop.test/orders" });
+    const asked: { base?: number[] }[] = [];
+    fake.respond(async (_tab, m) => {
+      const { op, args } = m as unknown as { op: string; args: { base?: number[] } };
+      if (op === "watch") asked.push(args);
+      return { ok: true, data: { found: true, lines: 2, seen: [1, 2] } };
+    });
+    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, me, {}))?.[1];
+    await watch.onWatchEvent(t.id, t.url, id, ["new"], 0, [3]);
+    // what the user does after Stop is not collected, and is not news later either
+    store.paused = true;
+    await watch.onWatchEvent(t.id, t.url, id, ["private"], 0, [4]);
+    store.paused = false;
+    await watch.rearmWatches(t.id);
+    (fake.tabs.get(t.id) as { url: string }).url = "https://shop.test/settings";
+    await watch.rearmWatches(t.id);
+    expect(asked.map((a) => a.base)).toEqual([undefined, [1, 2, 3, 4], undefined]);
+  });
+
   it("ends with its tab, and limits how many run at once", async () => {
     const t = ownedTab({ url: "https://chat.test/" });
-    for (let i = 0; i < 8; i++) await watch.startWatch(t.id, "Agent", {});
-    await expect(watch.startWatch(t.id, "Agent", {})).rejects.toThrow(/Already watching 8/);
+    for (let i = 0; i < 8; i++) await watch.startWatch(t.id, me, {});
+    await expect(watch.startWatch(t.id, me, {})).rejects.toThrow(/Already watching 8/);
     watch.forgetWatchTab(t.id);
     expect(store.watches).toEqual([]);
     await expect(watch.waitForWatch(undefined, 10, signal())).rejects.toThrow(/Nothing is being watched/);

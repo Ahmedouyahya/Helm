@@ -93,6 +93,8 @@ describe("flows: save, run, hand off, resume", () => {
     // the panel card names the hand-off itself, not the step after it
     expect(store.flowPaused[0]).toMatchObject({ step: 3, of: 4, say: "Solve the captcha" });
     const p = flows.pausedRun(undefined);
+    // nothing failed, so there is nothing a corrected step could stand for
+    await expect(flows.resumeFlow(p, c, { replace: { tool: "browser_click", args: { label: "x" } } })).rejects.toThrow(/none to replace/);
     const rest = await flows.resumeFlow(p, c, {});
     expect(rest.done).toBe(true);
     expect(calls.map((x) => x.args.selector)).toEqual(["#a", "#b", "#c"]);
@@ -178,6 +180,19 @@ describe("flows: the user's own recording", () => {
       ["browser_select", { label: "Colors", values: ["Red", "Blue"] }],
     ]);
     expect(f?.vars).toEqual(["password"]);
+  });
+
+  it("keeps the same field of two tabs apart, and counts both tabs as in use", async () => {
+    await flows.startRecording(501, "you", "panel");
+    flows.onTabOpened(601, 501);
+    flows.onUserStep(501, { kind: "type", ...field, value: "one" } as never);
+    flows.onUserStep(601, { kind: "type", ...field, value: "two" } as never);
+    expect([...store.flowTabs]).toEqual(expect.arrayContaining([501, 601]));
+    const f = await flows.stopRecording("panel", "two tabs");
+    expect(f?.steps.map((s) => ("tool" in s ? [s.args.text, s.tab ?? 0] : s))).toEqual([
+      ["one", 0],
+      ["two", 1],
+    ]);
   });
 
   it("undoes the last step, and throws a recording away without saving", async () => {

@@ -57,6 +57,14 @@ function fixtureServer() {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       return res.end(JSON.stringify({ msg: "real" }));
     }
+    if (p === "/ticker.html") {
+      // a status page that loads itself again and has one more line each time, five times
+      const n = Math.min(5, Number(url.searchParams.get("n") ?? 0));
+      const lines = Array.from({ length: n + 1 }, (_, i) => `<p>Order ${100 + i} arrived</p>`).join("");
+      const next = n < 5 ? `<script>setTimeout(() => location.replace("/ticker.html?n=${n + 1}"), 900)</script>` : "";
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(`<!doctype html><title>Status</title><h1>Status</h1>${lines}${next}`);
+    }
     if (p === "/never") return; // left open: a file that never comes
     if (p === "/slow.bin") {
       // 1.5 s in ten parts, so a wait has something to wait for
@@ -1170,6 +1178,76 @@ async function main() {
     }
   });
 
+  await test("risky clicks: nothing that pays or deletes gets past the question, in frames too", async () => {
+    const other = `http://127.0.0.1:${fx2.address().port}`;
+    const doc = join(tmpdir(), `helm-risky-${Date.now()}.txt`);
+    writeFileSync(doc, "x");
+    try {
+      await onPage(`/risky.html?other=${encodeURIComponent(other)}`, async (on) => {
+        const did = () => evalText(on, "out.textContent");
+        const point = JSON.parse(
+          await evalText(
+            on,
+            "(() => { const r = trash.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()",
+          ),
+        );
+        await setting({ confirmRisky: true });
+        for (const [tool, args, what] of [
+          ["browser_click", { label: "Delete draft" }, /Delete draft/],
+          ["browser_click", { selector: "#icon" }, /Delete draft/],
+          ["browser_click", point, /Delete draft/],
+          ["browser_click", { label: "Delete account" }, /Delete account/],
+          ["browser_press", { label: "Delete draft", key: "Enter" }, /Delete draft/],
+          ["browser_press", { label: "Card holder", key: "Enter" }, /Pay now/],
+          ["browser_type", { label: "Card holder", text: "Ada", submit: true }, /Pay now/],
+          ["browser_upload", { label: "Delete draft", paths: [doc] }, /Delete draft/],
+        ]) {
+          const [r, a] = await Promise.all([on(tool, args), answerNext("deny")]);
+          assert(r.isError && /did not allow/.test(r.text), `${tool} ${JSON.stringify(args)}: ${r.text}`);
+          assert(a.kind === "risky" && what.test(a.reason), a.reason);
+        }
+        assert(/nothing"?$/.test((await did()).trim()), `something was done: ${await did()}`);
+        // a point on a frame cannot be looked into from outside, so it is asked about
+        const box = JSON.parse(
+          await evalText(on, "(() => { const r = frame.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 20 }; })()"),
+        );
+        const [blind, ask] = await Promise.all([on("browser_click", box), answerNext("deny")]);
+        assert(blind.isError && /inside a frame/.test(ask.reason), `${blind.text} ${ask.reason}`);
+        // a yes does it, and what is not risky is not asked about
+        const [yes] = await Promise.all([on("browser_click", { label: "Delete account" }), answerNext("once")]);
+        okText(yes, /Clicked/);
+        okText(await on("browser_click", { label: "Refresh" }), /Clicked/);
+        assert(/gone[\s\S]*safe/.test(await did()), await did());
+        await setting({ confirmRisky: false, uploads: "ask" });
+        // the card names the site of the frame the file goes to
+        const [sent, card] = await Promise.all([on("browser_upload", { label: "Attach here", paths: [doc] }), answerNext("once")]);
+        okText(sent, /Attached/);
+        assert(card.reason.includes(new URL(other).host), card.reason);
+      });
+    } finally {
+      await setting({ confirmRisky: false, uploads: "allow" });
+      rmSync(doc, { force: true });
+    }
+  });
+
+  await test("files: a window opened on a file obeys the rule for downloads", async () => {
+    const tabs = () => evalSw("chrome.tabs.query({}).then((l) => l.map((t) => t.id))");
+    const before = await tabs();
+    await setting({ downloads: "never" });
+    try {
+      await evalSw("(__helm.store.downloads = [], 1)");
+      // a site no other action is running on, so only the window's own address can tie the file to the agent
+      await call("browser_window_open", { url: `${base.replace("127.0.0.1", "localhost")}/slow.bin` });
+      for (let i = 0; i < 40 && (await evalSw("__helm.store.downloads[0]?.state ?? ''")) !== "cancelled"; i++) await sleep(100);
+      assert((await evalSw("__helm.store.downloads[0]?.state ?? 'not noticed'")) === "cancelled", "the file got past the rule");
+    } finally {
+      await setting({ downloads: "allow" });
+      await evalSw("(__helm.store.downloads = [], 1)");
+      // only its own window: later tests work on tabs that are open already
+      for (const id of await tabs()) if (!before.includes(id)) await call("browser_tab_close", { tabId: id });
+    }
+  });
+
   await test("files: from a frame, a page on the way or a converter, the user's rule still holds", async () => {
     const doc = join(tmpdir(), `helm-convert-${Date.now()}.txt`);
     writeFileSync(doc, "x");
@@ -1183,18 +1261,25 @@ async function main() {
         await evalSw("(__helm.store.downloads = [], 1)");
         await on("browser_click", { label: "Save from the frame" });
         await on("browser_upload", { label: "Convert a file", paths: [doc] });
-        await sleep(400);
-        await on("browser_click", { label: "Mirror" });
         // browsers slow a page's timers down while its tab is in the background
         const states = () => evalSw("__helm.store.downloads.map((d) => d.state)");
-        let list = await states();
-        for (let i = 0; i < 40 && list.filter((x) => x === "cancelled").length < 3; i++) {
-          await sleep(100);
-          list = await states();
-        }
-        assert(list.length === 3 && list.every((x) => x === "cancelled"), `the list says ${list}`);
+        const stopped = async (n) => {
+          let list = await states();
+          for (let i = 0; i < 60 && list.filter((x) => x === "cancelled").length < n; i++) {
+            await sleep(100);
+            list = await states();
+          }
+          return list;
+        };
+        // the converter's file comes from a timer that ends with the page, so the page is left only after it
+        await stopped(2);
+        await on("browser_click", { label: "Mirror" });
+        const list = await stopped(3);
         await sleep(200);
-        assert(kept() === before, "a file got past the rule");
+        // first whether anything was saved, then whether the browser started all three
+        const got = await evalSw("__helm.store.downloads.map((d) => d.name + ' from ' + d.from + ': ' + d.state).join(', ')");
+        assert(kept() === before, `a file got past the rule (${got})`);
+        assert(list.length === 3 && list.every((x) => x === "cancelled"), `nothing was saved, but the list says ${got}`);
       });
     } finally {
       await setting({ downloads: "allow" });
@@ -1583,6 +1668,26 @@ async function main() {
     } finally {
       await call("browser_watch", { action: "stop" });
       await call("browser_tab_close", { tabId: tab });
+    }
+  });
+
+  await test("watch: news a page loads itself again for is reported, and each agent has its own", async () => {
+    const peer = await mcpClient(port, "watcher");
+    try {
+      await onPage("/ticker.html", async (on) => {
+        await on("browser_watch", { action: "start", name: "status" });
+        const others = await peer.call("browser_watch", { action: "wait", timeoutSec: 1 });
+        assert(others.isError && /Nothing is being watched/.test(others.text), `another agent read it: ${others.text}`);
+        let seen = "";
+        for (let i = 0; i < 6 && !/Order 103/.test(seen); i++)
+          seen += (await call("browser_watch", { action: "wait", timeoutSec: 5 })).text;
+        assert(/\+ Order 103 arrived/.test(seen), `the reload's news is missing: ${seen}`);
+        const twice = [...seen.matchAll(/\+ (Order \d+) arrived/g)].map((m) => m[1]);
+        assert(new Set(twice).size === twice.length, `reported twice: ${twice}`);
+      });
+    } finally {
+      await call("browser_watch", { action: "stop" });
+      await peer.close();
     }
   });
 

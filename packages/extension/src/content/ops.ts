@@ -4,7 +4,7 @@ import * as actions from "./actions/index.ts";
 import { appear, awaitChange, locateTarget } from "./await.ts";
 import { abortPageWork } from "./cancel.ts";
 import { withDialogs } from "./dialogs.ts";
-import { accName, clean, controls, cssPath, isCandidate, isVisible, refFor, resolve, roleOf } from "./dom.ts";
+import { accName, clean, controls, cssPath, isCandidate, isVisible, refFor, roleOf } from "./dom.ts";
 import { pageOutline } from "./outline.ts";
 import { overlay } from "./overlay.ts";
 import * as reading from "./read.ts";
@@ -73,10 +73,7 @@ export const ops = {
     await waitIdle(a.quietMs, a.capMs, false);
     return { status: a.afterLoad ? httpError() : undefined };
   }),
-  describe: (t: { ref?: string; selector?: string; label?: string }) => {
-    const { el } = resolve(t);
-    return { name: accName(el), role: roleOf(el) };
-  },
+  describe: actions.whatIs,
   /** what sort of field something is, and how it is set now: browser_fill picks the action from it */
   field: async (t: { ref?: string; selector?: string; label?: string; near?: string }) => {
     const { el } = await locateTarget(t, true);

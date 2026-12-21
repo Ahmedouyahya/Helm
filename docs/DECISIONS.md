@@ -32,7 +32,7 @@ Short records of the calls made while building Helm. The design document is in `
 
 ## D5 - Sensitive sites and risky actions are guardrails, not gates
 
-**Chosen:** a default sensitive list (PayPal, banks, password managers, Google account) forces one extra approval per tab even in Helm tabs. Optional risky-text confirmation (Pay/Buy/Transfer/Delete) is off by default. Site grants are per origin, persisted, revocable.
+**Chosen:** a default sensitive list (PayPal, banks, password managers, Google account) forces one extra approval per tab even in Helm tabs. Optional risky-text confirmation (Pay/Buy/Transfer/Delete) is off by default. When it is on, what cannot be looked at (a point on a frame) is asked about too. Site grants are per origin, persisted, revocable.
 
 **Why:** the user asked for speed. Banking and password managers are where a mistake is expensive; shopping is not. The list is editable.
 

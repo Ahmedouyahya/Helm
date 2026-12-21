@@ -233,6 +233,12 @@ export function submitFrom(el: Element): string {
   return "pressed Enter";
 }
 
+/** The button Enter in a field of this form presses. */
+export function defaultButton(form: HTMLFormElement): HTMLButtonElement | null {
+  const b = form.querySelector<HTMLButtonElement>("button[type=submit],input[type=submit],button:not([type])");
+  return b?.form === form ? b : null;
+}
+
 /**
  * Submit a form the way Enter in one of its fields does: through its default submit button (so the
  * button's name/value is sent and its click handlers run), and not at all when it is invalid.
@@ -240,9 +246,8 @@ export function submitFrom(el: Element): string {
 export function submitForm(form: HTMLFormElement): string {
   const invalid = invalidNote(form);
   if (invalid) return `did not submit - ${invalid}`;
-  const submitter = form.querySelector("button[type=submit],input[type=submit],button:not([type])") as HTMLButtonElement | null;
   try {
-    form.requestSubmit(submitter && submitter.form === form ? submitter : undefined);
+    form.requestSubmit(defaultButton(form) ?? undefined);
   } catch {
     form.requestSubmit();
   }

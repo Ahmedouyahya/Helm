@@ -43,6 +43,42 @@ describe("waiting for a change", () => {
   });
 });
 
+describe("waiting: what counts", () => {
+  const alert = async (text: string) => {
+    document.body.innerHTML = "<p>Working</p>";
+    later(20, () => document.body.insertAdjacentHTML("beforeend", `<div role="alert">${text}</div>`));
+    return (await awaitChange({ any: [{ text: "Order placed" }], ms: 400 })).alert;
+  };
+
+  it("knows an error in other languages, and not one inside a longer word", async () => {
+    for (const t of ["Échec du paiement", "Votre carte a été refusée", "El pago falló", "Le paiement a échoué", "Zahlung ungültig"])
+      expect(await alert(t), t).toBe(t);
+    expect(await alert("Terrorserie jetzt neu")).toBeUndefined();
+  });
+
+  it("takes any control of the name, also when several share a risky one", async () => {
+    document.body.innerHTML = '<div id="a"><button disabled>Delete</button></div><div id="b"><button>Delete</button><p id="t">x</p></div>';
+    expect((await awaitChange({ any: [{ label: "Delete" }], ms: 0 })).met).toBe(0);
+    expect((await awaitChange({ any: [{ label: "Delete" }], within: "#b", ms: 0 })).met).toBe(0);
+    expect((await awaitChange({ any: [{ label: "Delete" }], within: "#a", ms: 0 })).why).toContain("disabled");
+    // where it happened is in the part that was asked about, not the first match on the page
+    document.body.innerHTML = '<p class="m">First one</p><div id="b"><p class="m">Second one</p></div>';
+    const r = await awaitChange({ any: [{ selector: ".m" }], within: "#b", ms: 0 });
+    expect(r.where?.join()).toContain("Second one");
+    expect(r.where?.join()).not.toContain("First one");
+  });
+
+  it("counts the part going away as a change, and one that comes between two looks", async () => {
+    later(40, () => document.querySelector("#s")?.remove());
+    const gone = await awaitChange({ any: [], change: true, within: "#s", ms: 2000 });
+    expect(gone.where?.join()).toContain("no longer on the page");
+    document.body.innerHTML = '<p id="s">Working</p>';
+    expect((await awaitChange({ any: [], change: true, within: "#s", ms: 0 })).met).toBe(-1);
+    (document.querySelector("#s") as HTMLElement).textContent = "Ready";
+    expect((await awaitChange({ any: [], change: true, within: "#s", ms: 0, goOn: true })).where).toEqual(["+ Ready", "- Working"]);
+  });
+});
+
 describe("targets that are on their way", () => {
   it("does not make an action wait long for something a quiet page does not have", async () => {
     const t0 = Date.now();
