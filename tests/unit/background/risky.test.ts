@@ -156,14 +156,15 @@ describe("ask before risky clicks", () => {
     expect(asked[0]).toContain('document.querySelector("#pay").click()');
     expect(asked[0]).toContain("form.requestSubmit()");
     expect(asked[0]).toMatch(/\d{3} characters in all/);
-    for (const [tool, args] of [
-      ["browser_eval", { code: "b.click()" }],
-      ["browser_click", { label: "Delete" }],
+    for (const [tool, args, to] of [
+      ["browser_eval", { code: "b.click()" }, "https://shop.test/other"],
+      ["browser_eval", { code: "b.click()" }, "https://shop.test/other#/account/delete"],
+      ["browser_click", { label: "Delete" }, "https://shop.test/third"],
     ] as const) {
       there = () => "Delete";
       const end = exec(tool, { tabId, ...args }).catch((e: Error) => e.message);
       while (!store.approvals.size) await tick(2);
-      (fake.tabs.get(tabId) as { url: string }).url = `https://shop.test/${tool}`;
+      (fake.tabs.get(tabId) as { url: string }).url = to;
       for (const c of [...store.approvals.values()]) decide(c.id, "once");
       expect(await end, tool).toMatch(/changed while the user was deciding/);
     }

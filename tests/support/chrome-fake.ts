@@ -271,6 +271,9 @@ export function createChrome() {
       async getAllFrames(): Promise<unknown[]> {
         return [];
       },
+      async getFrame(q: { tabId: number; frameId: number }): Promise<{ url?: string } | null> {
+        return q.frameId === 0 ? { url: tabs.get(q.tabId)?.url } : null;
+      },
       onCommitted: new FakeEvent(),
       onCompleted: new FakeEvent(),
       onHistoryStateUpdated: new FakeEvent(),

@@ -159,11 +159,15 @@ const PRESSES = /(?:\.\s*|\[\s*["'`])(?:click|submit|requestSubmit|dispatchEvent
 const SITES = 4;
 const AROUND = { before: 50, after: 25 };
 
-/** The page a question is about: its address, the frame's, and how often the tab went somewhere. */
-export async function pageOf(tabId: number, frameId = 0): Promise<string> {
-  const frame = frameId ? (await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null))?.url : "";
-  const url = (await getTab(tabId)).url?.split("#")[0];
-  return JSON.stringify([url, frame, navCount.get(tabId) ?? 0]);
+/**
+ * The page a question is about: its address, the document in the frame, and how often the tab went somewhere.
+ * The part after # is left out: some pages change it as they scroll, others show another page by it (`hash`).
+ */
+export async function pageOf(tabId: number, frameId = 0, hash = false): Promise<string> {
+  const f = await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null);
+  const url = (await getTab(tabId)).url;
+  const at = (u: string | undefined) => (hash ? u : u?.split("#")[0]);
+  return JSON.stringify([at(url), frameId ? at(f?.url) : "", f?.documentId, navCount.get(tabId) ?? 0]);
 }
 
 /** Each place where the script seems to click, so that none is hidden behind a long beginning. */
@@ -185,7 +189,8 @@ function pressSites(code: string): string {
  */
 export async function guardScript(ctx: Ctx, code: string, frameId = 0): Promise<void> {
   if (!store.settings.confirmRisky || code.search(PRESSES) < 0) return;
-  const before = await pageOf(ctx.tabId, frameId);
+  // nothing about the script itself is looked at again, so here every change of the address counts
+  const before = await pageOf(ctx.tabId, frameId, true);
   const answer = await requestApproval("risky", ctx.tabId, {
     agent: ctx.agent,
     signal: ctx.signal,
@@ -193,7 +198,7 @@ export async function guardScript(ctx: Ctx, code: string, frameId = 0): Promise<
   });
   if (answer === "deny")
     throw new HelmError("DENIED", "The user did not allow this script.", "Use browser_click: the user is asked about risky buttons only.");
-  if ((await pageOf(ctx.tabId, frameId)) !== before)
+  if ((await pageOf(ctx.tabId, frameId, true)) !== before)
     throw new HelmError(
       "DENIED",
       "The page changed while the user was deciding, so the script did not run.",
