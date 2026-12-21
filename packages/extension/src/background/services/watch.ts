@@ -1,7 +1,7 @@
 import { HelmError, pageKey, truncate, WATCH_LIMITS } from "@helm/shared";
 import type { WatchView } from "../../common/types.ts";
 import { sessionReady } from "../core/carry.ts";
-import { alongside } from "../core/sessions.ts";
+import { alongside, sessionsKnown } from "../core/sessions.ts";
 import { siteOf, store } from "../core/store.ts";
 import { allowedAt } from "../policy/enforce.ts";
 import type { Holder } from "./agent-tabs.ts";
@@ -48,7 +48,7 @@ let watches: Watch[] = [];
 let counter = 0;
 const waiters = new Set<{ mine: (w: Watch) => boolean; wake: () => void }>();
 
-export const watchReady: Promise<void> = sessionReady
+export const watchReady: Promise<void> = Promise.all([sessionReady, sessionsKnown])
   .then(() => chrome.storage.session.get(KEY))
   .then((got) => {
     const stored = got[KEY];

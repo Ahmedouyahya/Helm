@@ -30,6 +30,16 @@ it("a click does not wait for a move the browser holds back", async () => {
   expect(sent).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
 });
 
+it("a click that is looked at first waits until the page has had the move", async () => {
+  await trustedClick(tabId, 5, 5, { clickCount: 2, before: async () => void sent.push("look") });
+  expect(sent.slice(0, 5)).toEqual(["mouseMoved", "wake", "mouseMoved", "look", "mousePressed"]);
+  expect(sent.slice(5)).toEqual(["mouseReleased", "look", "mousePressed", "mouseReleased", "sleep"]);
+  sent.length = 0;
+  const no = trustedClick(tabId, 5, 5, { before: () => Promise.reject(new Error("no")) });
+  await expect(no).rejects.toThrow("no");
+  expect(sent).toEqual(["mouseMoved", "wake", "mouseMoved", "sleep"]);
+});
+
 it("a hover wakes the page and lets it go again", async () => {
   await trustedMove(tabId, 5, 5);
   expect(sent).toEqual(["mouseMoved", "wake", "mouseMoved", "sleep"]);

@@ -193,7 +193,9 @@ describe("watches", () => {
     expect(store.watches.map((w) => w.id)).toEqual([theirs]);
     // the same agent after a restart has a new session, and finds what it left
     await watch.stopWatches(theirs);
+    sessionCall("s1")();
     await watch.startWatch(a.id, me, {});
+    sessionCall("s3")();
     expect(await watch.stopWatches(undefined, holder("s3"))).toBe(1);
     expect(mine).toBeTruthy();
   });
@@ -219,6 +221,24 @@ describe("watches", () => {
     expect(await watch.waitForWatch(id, 10, signal(), holder("later"))).toContain("private");
     // the user's button
     expect(await watch.stopWatches(id)).toBe(1);
+    // nothing is known of the session that started it: it may still be there
+    const lost = /as (w\d+)/.exec(await watch.startWatch(t.id, holder("unheard"), {}))?.[1];
+    expect(await watch.stopWatches(lost, holder("later"))).toBe(0);
+  });
+
+  it("knows who called when also after the worker restarted", async () => {
+    sessionCall("before")();
+    sessionCall("after")();
+    sessionCall("before")();
+    await tick(5);
+    vi.resetModules();
+    const again = await import("../../../packages/extension/src/background/core/sessions.ts");
+    again.sessionCall("new")();
+    await again.sessionsKnown;
+    expect(again.alongside("before", "after")).toBe(true);
+    expect(again.alongside("after", "before")).toBe(true);
+    expect(again.alongside("before", "new")).toBe(false);
+    expect(again.alongside("new", "before")).toBe(true);
   });
 
   it("tells a page that loads again what it had shown, and another page of the site nothing", async () => {

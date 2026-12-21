@@ -15,6 +15,8 @@ interface Asked {
 /** What the page did, and what it says is there: by label, under the point, or with the focus. */
 let done: string[] = [];
 let there: (a: Asked) => string = () => "";
+/** Which element that is. */
+let which: (a: Asked) => string = () => "e1";
 let tabId = 0;
 
 beforeEach(() => {
@@ -22,6 +24,7 @@ beforeEach(() => {
   store.settings.confirmRisky = true;
   tabId = bg.ownedTab({ url: "https://shop.test/" }).id;
   done = [];
+  which = () => "e1";
   fake.chrome.debugger.handler = (_tab, method, params) => {
     const type = (params as { type?: string } | undefined)?.type;
     if (/^Input/.test(method) && type !== "mouseMoved") done.push(type ?? method);
@@ -29,7 +32,8 @@ beforeEach(() => {
   };
   fake.respond(async (_tab, m) => {
     const { op, args } = m as unknown as { op: string; args: Asked };
-    if (op === "describe") return { ok: true, data: { role: "button", name: there(args), names: [there(args)] } };
+    if (op === "describe")
+      return { ok: true, data: { role: "button", name: there(args), names: [there(args)], refs: [which(args)], control: which(args) } };
     if (op === "press" || op === "click") done.push(op);
     if (/^(locate|focus|typeFocus)$/.test(op)) return { ok: true, data: { x: 5, y: 5, role: "button", name: args.label } };
     return { ok: true, data: { summary: "done", met: 0, found: true, matches: 1 } };
@@ -84,6 +88,32 @@ describe("ask before risky clicks", () => {
     const typed = await answering(exec("browser_type", { tabId, label: "Next", text: "x", submit: true }), "deny");
     expect(typed.error).toMatch(/did not allow/);
     expect(done).toEqual(["Input.insertText"]);
+  });
+
+  it("looks again before each press of a trusted click, when the pointer is there", async () => {
+    await cdp.attach(tabId);
+    // the second click of a double click would meet another button
+    there = () => (done.includes("mouseReleased") ? "Pay now" : "Next");
+    const r = await answering(exec("browser_click", { tabId, x: 5, y: 5, clickCount: 2 }), "deny");
+    expect(r.asked).toEqual([expect.stringContaining("Pay now")]);
+    expect(done).toEqual(["mousePressed", "mouseReleased"]);
+  });
+
+  it("does not take a yes for one button as a yes for another of the same name", async () => {
+    await cdp.attach(tabId);
+    there = () => "Delete";
+    which = (a) => (a.label ? "e1" : "e2");
+    const r = await answering(exec("browser_click", { tabId, label: "Delete" }), "once");
+    expect(r.asked).toHaveLength(2);
+  });
+
+  it("presses Enter once per call, so that every press is looked at", async () => {
+    there = () => "Next";
+    await expect(exec("browser_press", { tabId, key: "Enter", repeat: 3 })).rejects.toThrow(/once per call/);
+    await exec("browser_press", { tabId, key: "ArrowDown", repeat: 3 });
+    store.settings.confirmRisky = false;
+    await exec("browser_press", { tabId, key: "Enter", repeat: 3 });
+    expect(done).toEqual(["press", "press"]);
   });
 
   it("asks once when the trusted click reaches what the user said yes to", async () => {

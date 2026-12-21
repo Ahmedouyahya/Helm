@@ -66,6 +66,42 @@ describe("what an action is about to press", () => {
     expect(await sent("#q")).not.toContain("Delete all");
   });
 
+  it("counts everything around it that reacts to a click, but not what a box around a button talks about", async () => {
+    const names = async (html: string) => {
+      page(html);
+      return (await whatIs({ selector: "#i" })).names.join("|");
+    };
+    expect(await names('<div onclick="1">Delete <svg id="i"></svg></div>')).toContain("Delete");
+    expect(await names('<div tabindex="0">Delete <svg id="i"></svg></div>')).toContain("Delete");
+    expect(await names('<div style="cursor: pointer">Delete <svg id="i"></svg></div>')).toContain("Delete");
+    expect(await names('<div role="menuitemradio">Delete <svg id="i"></svg></div>')).toContain("Delete");
+    expect(await names('<a href="/pay">Pay now <button id="i">?</button></a>')).toContain("Pay now");
+    expect(await names('<div role="dialog" tabindex="0">Delete it? <button id="i">Cancel</button><button>Delete</button></div>')).toBe(
+      "Cancel",
+    );
+    expect(await names('<a href="/post">Post <button id="i">Like</button> <button>Delete</button></a>')).toBe("Like|Post");
+  });
+
+  it("tells two buttons of the same name apart, and one button from inside and outside alike", async () => {
+    page('<button id="a">Delete <b id="i">it</b></button><button id="b">Delete it</button>');
+    const [a, i, b] = await Promise.all(["#a", "#i", "#b"].map((selector) => whatIs({ selector })));
+    expect(a?.control).toBeTruthy();
+    expect(i?.control).toBe(a?.control);
+    expect(i?.refs).toContain(a?.refs[0]);
+    expect(b?.control).not.toBe(a?.control);
+  });
+
+  it("stops a double click when the first click made another button of it", async () => {
+    page('<button id="b">Next</button>');
+    let clicks = 0;
+    input("#b").addEventListener("click", (e) => {
+      clicks++;
+      (e.target as Element).textContent = "Pay now";
+    });
+    expect((await click({ selector: "#b", clickCount: 2, steady: true })).summary).toMatch(/clicked once only/);
+    expect(clicks).toBe(1);
+  });
+
   it("sends a form with the button it named", async () => {
     page('<form id="f"><input id="q"></form><button form="f" name="go" value="pay">Pay now</button>');
     let by: string | null | undefined;
@@ -88,7 +124,7 @@ describe("what an action is about to press", () => {
 
   it("names the button around an icon with a role, a label's button, and a component", async () => {
     page('<button aria-label="Delete draft"><span role="img" id="i" aria-label="Bin">x</span></button>');
-    expect((await whatIs({ selector: "#i" })).names).toEqual(["Bin", "Delete draft"]);
+    expect((await whatIs({ selector: "#i" })).names).toEqual(["Delete draft", "Bin"]);
     page('<label for="b" id="l">Go on</label><input type="submit" id="b" value="Pay now">');
     expect((await whatIs({ selector: "#l" })).names).toContain("Pay now");
     page('<button aria-label="Delete draft"><x-icon id="x"></x-icon></button><x-button aria-label="Pay now"><b id="s">x</b></x-button>');

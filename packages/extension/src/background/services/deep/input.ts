@@ -53,6 +53,8 @@ export interface ClickOpts {
   clickCount?: number;
   modifiers?: Modifier[];
   pace?: "fast" | "natural";
+  /** runs when the pointer is there, right before each press: a last look at what is under it. It may throw. */
+  before?: () => Promise<void>;
 }
 
 export async function trustedClick(tabId: number, x: number, y: number, o: ClickOpts = {}): Promise<void> {
@@ -73,23 +75,34 @@ export async function trustedClick(tabId: number, x: number, y: number, o: Click
       await pause(tabId, 16 + Math.random() * 28);
     }
     await pause(tabId, 50 + Math.random() * 90);
-  } else {
+  } else if (!o.before) {
     await move(tabId, { x, y, modifiers });
   }
-  for (let i = 1; i <= count; i++) {
-    await input(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: i, modifiers });
-    if (natural) await pause(tabId, 45 + Math.random() * 65);
-    await input(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount: i, modifiers });
-    if (natural && i < count) await pause(tabId, 70 + Math.random() * 60);
-  }
+  const press = async () => {
+    for (let i = 1; i <= count; i++) {
+      await o.before?.();
+      await input(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: i, modifiers });
+      if (natural) await pause(tabId, 45 + Math.random() * 65);
+      await input(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button, clickCount: i, modifiers });
+      if (natural && i < count) await pause(tabId, 70 + Math.random() * 60);
+    }
+  };
+  // a last look is worth something only once the page has had the move, also in a tab that is not on screen
+  await (o.before ? moveThen(tabId, { x, y, modifiers }, press) : press());
 }
 
 export async function trustedMove(tabId: number, x: number, y: number): Promise<void> {
   await moveThen(tabId, { x, y });
 }
 
-export async function trustedDrag(tabId: number, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+export async function trustedDrag(
+  tabId: number,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  before?: ClickOpts["before"],
+): Promise<void> {
   await moveThen(tabId, { x: from.x, y: from.y }, async () => {
+    await before?.();
     await input(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1 });
     const steps = 8;
     for (let i = 1; i <= steps; i++) {

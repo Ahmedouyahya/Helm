@@ -30,8 +30,8 @@ interface Checked {
   t: Target;
   /** the frame was looked up and what is in it was checked, so the action may go nowhere else */
   here?: boolean;
-  /** what the user said yes to */
-  yes?: string;
+  /** what the user said yes to: the very element, and the control it is part of */
+  yes?: { ref: string; control: string };
 }
 type Asked = { x?: number; y?: number; sends?: boolean; types?: boolean };
 
@@ -56,11 +56,15 @@ async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): P
   if (!store.settings.confirmRisky) return at;
   const risky = async () => {
     const d = await whatIs(ctx, at.frameId, at.t, o);
-    return { ...d, risk: d.names.find(isRiskyLabel) ?? (d.frame ? "something inside a frame" : undefined) };
+    const risks = d.names.flatMap((name, i) => (isRiskyLabel(name) ? [{ name, ref: d.refs[i] ?? "" }] : []));
+    if (!risks.length && d.frame) risks.push({ name: "something inside a frame", ref: d.control });
+    return { ...d, risks, risk: risks[0]?.name };
   };
   const d = await risky();
   const checked = { ...at, frameId: d.frameId, here: true };
-  if (d.risk === undefined || d.risk === at.yes) return checked;
+  if (d.risk === undefined) return checked;
+  // asked already: another button of the same name is not what the user said yes to
+  if (at.yes && at.yes.control === d.control && d.risks.some((r) => r.ref === at.yes?.ref)) return checked;
   const decision = await requestApproval("risky", ctx.tabId, {
     agent: ctx.agent,
     signal: ctx.signal,
@@ -70,7 +74,7 @@ async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): P
   const now = await risky();
   if (now.risk !== d.risk || now.frameId !== d.frameId)
     throw new HelmError("DENIED", "The page changed while the user was deciding, so nothing was done.", "Look at the page and ask again.");
-  return { ...checked, yes: d.risk };
+  return { ...checked, yes: { ref: now.risks[0]?.ref ?? "", control: now.control } };
 }
 
 /**
@@ -113,16 +117,35 @@ export const inputTools = {
           y = loc.y;
           name = `${loc.role} "${truncate(loc.name, 50)}"`;
           step = loc.target;
-          await guardReal(ctx, checked, "Click", { x, y });
         } else await send(ctx.tabId, 0, "fx", { x, y, label: "Click" }).catch(() => {});
-        await trustedClick(ctx.tabId, x, y, { button: a.button, clickCount: a.clickCount, modifiers: a.modifiers, pace });
+        // looked at when the pointer is there, before each press: moving it may have changed what is under it
+        let seen = checked;
+        const before = async () => {
+          seen = await guardReal(ctx, seen, "Click", { x, y });
+        };
+        await trustedClick(ctx.tabId, x, y, {
+          button: a.button,
+          clickCount: a.clickCount,
+          modifiers: a.modifiers,
+          pace,
+          before: store.settings.confirmRisky ? before : undefined,
+        });
         const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step, until: a.until });
         return ok(`Clicked ${name} (trusted${pace === "natural" ? ", natural pace" : ""}).\n${r.text}`, `Clicked ${name}`);
       }
       const r = await act(
         ctx,
         hasTarget ? "click" : "clickAt",
-        { ...t, x: a.x, y: a.y, button: a.button, clickCount: a.clickCount, modifiers: a.modifiers, natural: pace === "natural" },
+        {
+          ...t,
+          x: a.x,
+          y: a.y,
+          button: a.button,
+          clickCount: a.clickCount,
+          modifiers: a.modifiers,
+          natural: pace === "natural",
+          steady: store.settings.confirmRisky,
+        },
         { frameId, here, snapshot: a.snapshot, until: a.until },
       );
       // the page left before it could describe what was clicked: name it as the call did
@@ -229,6 +252,12 @@ export const inputTools = {
       const aimed = await aim(ctx, a);
       // Enter and Space press a button as a click does, and Enter in a field sends its form
       const pressing = presses(a.key);
+      if (pressing && (a.repeat ?? 1) > 1 && store.settings.confirmRisky)
+        throw new HelmError(
+          "INVALID_ARGS",
+          `The user is asked before risky clicks, so ${a.key} is pressed once per call.`,
+          "Leave out repeat, look at what the key did, and press it again if needed.",
+        );
       const checked: Checked = pressing ? await guardRisky(ctx, aimed, "Press", { sends: true }) : aimed;
       const { frameId, t, here } = checked;
       const trusted = await wantsTrusted(ctx, a.trusted, frameId);
@@ -323,8 +352,7 @@ export const inputTools = {
           ? await send(ctx.tabId, to.frameId, "locate", { ...to.t, noScroll: true })
           : { x: a.toX ?? 0, y: a.toY ?? 0, name: `${a.toX},${a.toY}` };
         // let go on the thing it was pressed on, a drag is a click
-        await guardReal(ctx, from, "Drag", { x: p1.x, y: p1.y });
-        await trustedDrag(ctx.tabId, p1, p2);
+        await trustedDrag(ctx.tabId, p1, p2, async () => void (await guardReal(ctx, from, "Drag", { x: p1.x, y: p1.y })));
         const r = await act(ctx, "idle", {}, { snapshot: a.snapshot });
         return ok(`Dragged "${truncate(p1.name, 40)}" to "${truncate(p2.name, 40)}" (trusted).\n${r.text}`);
       }

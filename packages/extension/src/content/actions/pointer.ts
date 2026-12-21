@@ -2,10 +2,12 @@ import { HelmError } from "@helm/shared/errors";
 import { locateTarget } from "../await.ts";
 import {
   accName,
+  clean,
   deepActiveElement,
   deepElementFromPoint,
   describe,
   parentOf,
+  refFor,
   resolve,
   roleOf,
   shadowRootOf,
@@ -96,17 +98,60 @@ export async function drag(a: { from: string; to?: string; toX?: number; toY?: n
 export const CONTROL = "a[href],button,summary,label,input,select,textarea,[role],[onclick],[tabindex]";
 
 /** What does something when it, or anything drawn in it, is clicked. */
-const PRESSABLE =
-  "a[href],button,summary,label,input,select,textarea,[role=button],[role=link],[role=menuitem],[role=option],[role=tab],[role=switch],[role=checkbox],[role=radio]";
+const PRESSABLE = `a[href],button,summary,label,input,select,textarea,${[
+  "button",
+  "link",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "option",
+  "treeitem",
+  "tab",
+  "switch",
+  "checkbox",
+  "radio",
+]
+  .map((r) => `[role=${r}]`)
+  .join()}`;
+/** What may do something, without saying what it is. */
+const BOX = '[onclick],[tabindex]:not([tabindex^="-"])';
 
-/** The button, link or label a click on this element presses, also from inside a component, and the component around it. */
-function pressedBy(el: Element): Element[] {
-  let n: Element | null = el;
-  while (n && !n.matches(PRESSABLE)) n = n.assignedSlot ?? parentOf(n);
-  if (!n) return [];
-  const host = shadowRootOf(n)?.host;
-  const labelled = n.closest("label")?.control;
-  return [n, ...(labelled ? [labelled] : []), ...(host?.hasAttribute("aria-label") ? [host] : [])];
+type Part = [el: Element, name: string];
+
+/** The text of an element without that of the controls in it. */
+function ownText(el: Element): string {
+  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let text = "";
+  for (let i = 0; i < 300 && text.length < 300 && walk.nextNode(); i++) {
+    const holder = walk.currentNode.parentElement;
+    if (holder?.matches("script,style")) continue;
+    const inner = holder?.closest(PRESSABLE);
+    if (!inner || inner === el || !el.contains(inner)) text += ` ${walk.currentNode.textContent}`;
+  }
+  return clean(text);
+}
+
+/**
+ * What a click on this element presses: the nearest control, also from inside a component, and everything around
+ * it that reacts to the click as well. Of what is around a control only its own words count, so that "Cancel" in
+ * a box about deleting is still a plain button.
+ */
+function pressedBy(el: Element): { control: Element | null; parts: Part[] } {
+  let control: Element | null = null;
+  const parts: Part[] = [];
+  const boxes: Part[] = [];
+  for (let n: Element | null = el; n && n !== document.body; n = n.assignedSlot ?? parentOf(n)) {
+    const given = n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby");
+    if (n.matches(PRESSABLE)) {
+      parts.push([n, control && !given ? ownText(n) : accName(n)]);
+      control ??= n;
+      const labelled = n.localName === "label" ? (n as HTMLLabelElement).control : null;
+      if (labelled) parts.push([labelled, accName(labelled)]);
+    } else if (control) {
+      if (given && (n.matches(BOX) || shadowRootOf(control)?.host === n)) boxes.push([n, accName(n)]);
+    } else if (n.matches(BOX) || getComputedStyle(n).cursor === "pointer") boxes.push([n, given ? accName(n) : ownText(n)]);
+  }
+  return { control, parts: [...parts, ...boxes] };
 }
 
 /** What Enter in this element presses: the form's default button. A form without one may do anything, so all its buttons. */
@@ -124,23 +169,37 @@ function sentWith(el: Element): Element[] {
  */
 export async function whatIs(
   t: TargetArgs & { x?: number; y?: number; sends?: boolean; types?: boolean },
-): Promise<{ role: string; name: string; names: string[]; frame?: boolean }> {
+): Promise<{ role: string; name: string; names: string[]; refs: string[]; control: string; frame?: boolean }> {
   const aimed = t.ref || t.selector || t.label;
   const at = t.x === undefined || t.y === undefined ? deepActiveElement() : deepElementFromPoint(t.x, t.y);
   const el = aimed ? (await locateTarget(t)).el : at;
-  if (!el) return { role: "", name: "", names: [] };
-  const control = el.closest(CONTROL);
-  const parts = new Set([el, ...(control ? [control] : []), ...pressedBy(el)]);
+  if (!el) return { role: "", name: "", names: [], refs: [], control: "" };
+  const pressed = pressedBy(el);
+  const parts: Part[] = [...pressed.parts, [el, accName(el)]];
+  let control = pressed.control;
   if (t.sends) {
     // text goes to the field in the target, and keys to what has the focus in it
     const active = deepActiveElement();
     const gets = t.types ? editableTarget(el) : aimed && active && el.contains(active) ? active : el;
-    for (const p of [gets, ...pressedBy(gets), ...sentWith(el), ...sentWith(gets)]) parts.add(p);
+    if (gets !== el) {
+      const inner = pressedBy(gets);
+      control = inner.control;
+      parts.push(...inner.parts, [gets, accName(gets)]);
+    }
+    for (const b of [...sentWith(el), ...sentWith(gets)]) parts.push([b, accName(b)]);
   }
-  const names = [...new Set([...parts].map(accName))].filter(Boolean);
+  const named = parts.filter(([p, name], i) => name && parts.findIndex(([q, other]) => q === p && other === name) === i);
   // a real click or key goes on into the frame, and what it meets there cannot be told from out here
   const frame = /^i?frame$/i.test(el.tagName);
-  return { role: roleOf(control ?? el), name: accName(el), names, ...(frame ? { frame } : {}) };
+  const holds = control ?? (frame ? el : null);
+  return {
+    role: roleOf(control ?? el.closest(CONTROL) ?? el),
+    name: accName(el),
+    names: named.map(([, name]) => name),
+    refs: named.map(([p]) => refFor(p)),
+    control: holds ? refFor(holds) : "",
+    ...(frame ? { frame } : {}),
+  };
 }
 
 /** For trusted input and element screenshots: scroll, highlight, return the viewport point. */

@@ -1205,6 +1205,7 @@ async function main() {
           ["browser_press", { label: "Delete draft", key: "Spacebar" }, /Delete draft/],
           ["browser_press", { label: "Amount", key: "Enter" }, /Transfer/],
           ["browser_click", { selector: "#arrow" }, /Transfer/],
+          ["browser_click", { selector: "#dot" }, /Transfer/],
         ]) {
           const [r, a] = await Promise.all([on(tool, args), answerNext("deny")]);
           assert(r.isError && /did not allow/.test(r.text), `${tool} ${JSON.stringify(args)}: ${r.text}`);
@@ -1223,6 +1224,8 @@ async function main() {
           try {
             for (const [tool, args, what] of [
               ["browser_click", { label: "Next step", trusted: true }, /Delete all/],
+              // the pointer itself brings this one up
+              ["browser_click", { label: "Read more", trusted: true }, /Buy now/],
               ["browser_press", { label: "Coupon", key: "Enter", trusted: true }, /Delete draft/],
             ]) {
               const [r, a] = await Promise.all([on(tool, args), answerNext("deny")]);
@@ -1278,33 +1281,33 @@ async function main() {
     // the folder itself: the browser's list also has files that were finished and then removed
     const kept = () => readdirSync(browser.downloads).length;
     try {
-      await onPage("/detours.html", async (on) => {
-        okText(await on("browser_find", { text: "inside the viewer" }), /In the frame[\s\S]*\[e\d+@\d+\]/);
-        const before = kept();
-        await setting({ downloads: "never" });
-        await evalSw("(__helm.store.downloads = [], 1)");
-        await on("browser_click", { label: "Save from the frame" });
-        await on("browser_upload", { label: "Convert a file", paths: [doc] });
-        // browsers slow a page's timers down while its tab is in the background
-        const states = () => evalSw("__helm.store.downloads.map((d) => d.state)");
-        const stopped = async (n) => {
+      await setting({ downloads: "never" });
+      // left over from the tests before: with "never" the browser's own limit applies, one file per page
+      if (!FIREFOX) await evalSw("chrome.contentSettings.automaticDownloads.clear({}).then(() => true)");
+      for (const [tool, args] of [
+        ["browser_click", { label: "Save from the frame" }],
+        ["browser_upload", { label: "Convert a file", paths: [doc] }],
+        ["browser_click", { label: "Mirror" }],
+      ]) {
+        await onPage("/detours.html", async (on) => {
+          okText(await on("browser_find", { text: "inside the viewer" }), /In the frame[\s\S]*\[e\d+@\d+\]/);
+          const before = kept();
+          await evalSw("(__helm.store.downloads = [], 1)");
+          await on(tool, args);
+          const states = () => evalSw("__helm.store.downloads.map((d) => d.state)");
           let list = await states();
-          for (let i = 0; i < 60 && list.filter((x) => x === "cancelled").length < n; i++) {
+          // browsers slow a page's timers down while its tab is in the background
+          for (let i = 0; i < 60 && !list.includes("cancelled"); i++) {
             await sleep(100);
             list = await states();
           }
-          return list;
-        };
-        // the converter's file comes from a timer that ends with the page, so the page is left only after it
-        await stopped(2);
-        await on("browser_click", { label: "Mirror" });
-        const list = await stopped(3);
-        await sleep(200);
-        // first whether anything was saved, then whether the browser started all three
-        const got = await evalSw("__helm.store.downloads.map((d) => d.name + ' from ' + d.from + ': ' + d.state).join(', ')");
-        assert(kept() === before, `a file got past the rule (${got})`);
-        assert(list.length === 3 && list.every((x) => x === "cancelled"), `nothing was saved, but the list says ${got}`);
-      });
+          await sleep(200);
+          // first whether anything was saved, then whether Helm saw the file and stopped it
+          const got = await evalSw("__helm.store.downloads.map((d) => d.name + ' from ' + d.from + ': ' + d.state).join(', ')");
+          assert(kept() === before, `${args.label}: a file got past the rule (${got})`);
+          assert(list.join() === "cancelled", `${args.label}: nothing was saved, but the list says ${got || "nothing"}`);
+        });
+      }
     } finally {
       await setting({ downloads: "allow" });
       await evalSw("(__helm.store.downloads = [], 1)");

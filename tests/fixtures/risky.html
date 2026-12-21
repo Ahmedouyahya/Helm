@@ -8,6 +8,8 @@
 <p style="position: relative"><button id="next">Next step</button><button id="cover" style="position: absolute; left: 0; top: 0; width: 200px; height: 100%; opacity: 0.01">Delete all</button></p>
 <p><input id="jump" aria-label="Coupon"></p>
 <form id="away"><label>Amount <input id="amount"></label></form><button form="away" aria-label="Transfer"><span id="arrow" role="img" aria-label="Arrow">&gt;</span></button>
+<p style="position: relative"><button id="lure">Read more</button><button id="late" style="display: none; position: absolute; left: 0; top: 0; width: 200px; height: 100%">Buy now</button></p>
+<p><span style="cursor: pointer" id="wire">Transfer <svg id="dot" width="16" height="16"><rect width="16" height="16"></rect></svg></span></p>
 <p id="out">nothing</p>
 <iframe id="frame" title="Other site" width="400" height="160"></iframe>
 <script>
@@ -18,6 +20,9 @@
     e.preventDefault();
     did("pay");
   };
+  lure.onmousemove = () => (late.style.display = "block");
+  late.onclick = () => did("late");
+  wire.addEventListener("click", () => did("wire"));
   next.onclick = () => did("next");
   cover.onclick = () => did("cover");
   jump.onfocus = () => trash.focus();
