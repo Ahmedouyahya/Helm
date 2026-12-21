@@ -154,22 +154,51 @@ export async function aim(ctx: Ctx, a: Target): Promise<{ frameId: number; t: Ta
   return { ...base, frameId: frame ?? 0 };
 }
 
-const PRESSES = /(?:\.\s*|\[\s*["'`])(?:click|submit|requestSubmit|dispatchEvent)\b/;
+const PRESSES = /(?:\.\s*|\[\s*["'`])(?:click|submit|requestSubmit|dispatchEvent)\b/g;
+/** Call sites a card shows, and how much of the script around each. */
+const SITES = 4;
+const AROUND = { before: 50, after: 25 };
+
+/** The page a question is about: its address, the frame's, and how often the tab went somewhere. */
+export async function pageOf(tabId: number, frameId = 0): Promise<string> {
+  const frame = frameId ? (await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null))?.url : "";
+  const url = (await getTab(tabId)).url?.split("#")[0];
+  return JSON.stringify([url, frame, navCount.get(tabId) ?? 0]);
+}
+
+/** Each place where the script seems to click, so that none is hidden behind a long beginning. */
+function pressSites(code: string): string {
+  const flat = code.replace(/\s+/g, " ").trim();
+  const found = [...flat.matchAll(PRESSES)];
+  const shown = found.slice(0, SITES).map((m) => {
+    const from = Math.max(0, m.index - AROUND.before);
+    const to = Math.min(flat.length, m.index + m[0].length + AROUND.after);
+    return `${from ? "…" : ""}${flat.slice(from, to)}${to < flat.length ? "…" : ""}`;
+  });
+  const more = found.length - shown.length;
+  return `${shown.join(" | ")}${more > 0 ? ` | and ${more} more` : ""} (${flat.length} characters in all; the whole script is in Activity)`;
+}
 
 /**
  * With "Ask before risky clicks" on: a script can click too, and what it clicks cannot be told beforehand, so the
  * user is asked about one that looks like it does. It is a guardrail for an honest agent: code can hide a click.
  */
-export async function guardScript(ctx: Ctx, code: string): Promise<void> {
-  if (!store.settings.confirmRisky || !PRESSES.test(code)) return;
-  const what = truncate(code.replace(/\s+/g, " ").trim(), 160);
+export async function guardScript(ctx: Ctx, code: string, frameId = 0): Promise<void> {
+  if (!store.settings.confirmRisky || code.search(PRESSES) < 0) return;
+  const before = await pageOf(ctx.tabId, frameId);
   const answer = await requestApproval("risky", ctx.tabId, {
     agent: ctx.agent,
     signal: ctx.signal,
-    reason: `Run a script that can click buttons or send forms: ${what}`,
+    reason: `Run a script that can click buttons or send forms: ${pressSites(code)}`,
   });
   if (answer === "deny")
     throw new HelmError("DENIED", "The user did not allow this script.", "Use browser_click: the user is asked about risky buttons only.");
+  if ((await pageOf(ctx.tabId, frameId)) !== before)
+    throw new HelmError(
+      "DENIED",
+      "The page changed while the user was deciding, so the script did not run.",
+      "Look at the page and ask again.",
+    );
 }
 
 /** Tools whose successful actions site memory keeps. */

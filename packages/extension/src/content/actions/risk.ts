@@ -96,9 +96,11 @@ export function look(el: Element, o: { sends?: boolean; types?: boolean; aimed?:
     }
     parts = [...parts, ...sentWith(el), ...(gets === el ? [] : sentWith(gets))];
   }
-  // a part inside another says nothing new when the name of that one has its words already
+  // a part inside another says nothing new when the name of that one has its words already; a risky one
+  // only when that one is risky too ("Pay" in "Pay now", but not "Pay" in "PayPal")
+  const says = (other: string, name: string) => other.includes(name) && (!isRiskyLabel(name) || isRiskyLabel(other));
   const named = parts.filter(
-    ([p, name], i) => name && !parts.some(([q, other], j) => (q === p ? other === name && j < i : q.contains(p) && other.includes(name))),
+    ([p, name], i) => name && !parts.some(([q, other], j) => (q === p ? other === name && j < i : q.contains(p) && says(other, name))),
   );
   const risky = named.filter(([, name]) => isRiskyLabel(name)).map(([p, name]) => ({ name, ref: refFor(p) }));
   // a real click or key goes on into the frame, and what it meets there cannot be told from out here

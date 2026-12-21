@@ -99,6 +99,11 @@ describe("what an action is about to press", () => {
     expect(covers(undefined, a)).toBe(false);
   });
 
+  it("keeps a risky name whose letters are part of a harmless one around it", async () => {
+    page('<button aria-label="PayPal"><b id="i">Pay</b></button>');
+    expect((await whatIs({ selector: "#i" })).risky.map((r) => r.name)).toEqual(["Pay"]);
+  });
+
   it("does not take what somebody wrote in an editor for the name of a button", async () => {
     page('<div id="e" contenteditable="true" aria-label="Message"><p id="p">I will pay and delete it</p></div>');
     expect((await whatIs({ selector: "#e", sends: true })).risky).toEqual([]);

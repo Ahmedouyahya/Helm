@@ -24,7 +24,7 @@ export const jsTools = {
     scope: "tab",
     caps: ["script"],
     async run(a, ctx) {
-      await guardScript(ctx, a.code);
+      await guardScript(ctx, a.code, a.frameId);
       const v = await evalInTab(ctx.tabId, a.code, a.frameId ?? 0);
       const text = fmtValue(v);
       return ok(

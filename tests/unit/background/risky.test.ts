@@ -143,9 +143,29 @@ describe("ask before risky clicks", () => {
     done = [];
     const raw = { method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 1, y: 1 } };
     await expect(exec("browser_cdp", { tabId, ...raw })).rejects.toThrow(/not available while the user is asked/);
-    for (const expression of ["b.click()", 'b["click"]()']) {
+    for (const expression of ["b.click()", 'b["click"]()', "b.\nclick()", "b[\n'click']()"]) {
       const evaluate = { method: "Runtime.evaluate", params: { expression } };
       expect((await answering(exec("browser_cdp", { tabId, ...evaluate }), "deny")).asked, expression).toHaveLength(1);
+    }
+    expect(done).toEqual([]);
+  });
+
+  it("shows every click in a long script, and runs it only on the page that was asked about", async () => {
+    const code = `${"const a = 1; ".repeat(40)}document.querySelector("#pay").click(); ${"let b; ".repeat(40)} form.requestSubmit()`;
+    const { asked } = await answering(exec("browser_eval", { tabId, code }), "deny");
+    expect(asked[0]).toContain('document.querySelector("#pay").click()');
+    expect(asked[0]).toContain("form.requestSubmit()");
+    expect(asked[0]).toMatch(/\d{3} characters in all/);
+    for (const [tool, args] of [
+      ["browser_eval", { code: "b.click()" }],
+      ["browser_click", { label: "Delete" }],
+    ] as const) {
+      there = () => "Delete";
+      const end = exec(tool, { tabId, ...args }).catch((e: Error) => e.message);
+      while (!store.approvals.size) await tick(2);
+      (fake.tabs.get(tabId) as { url: string }).url = `https://shop.test/${tool}`;
+      for (const c of [...store.approvals.values()]) decide(c.id, "once");
+      expect(await end, tool).toMatch(/changed while the user was deciding/);
     }
     expect(done).toEqual([]);
   });

@@ -23,7 +23,7 @@ import { trustedClick, trustedDrag, trustedKey, trustedMove, trustedText } from 
 import { cancelDownload, downloadLine, listDownloads, outcome, save, waitForDownload } from "../services/downloads.ts";
 import { getTab, pageAfter, send, sendStable, viewer } from "../services/page.ts";
 import { secretFor } from "../services/secrets.ts";
-import { act, aim, normalizeUrl, ok, type Target, target, targetName, wantsTrusted } from "./common.ts";
+import { act, aim, normalizeUrl, ok, pageOf, type Target, target, targetName, wantsTrusted } from "./common.ts";
 import { byAction, type Ctx, say, type ToolSpecs } from "./types.ts";
 
 interface Checked {
@@ -60,6 +60,7 @@ async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): P
   if (covers(at.allowed, d)) return { ...checked, allowed: at.allowed ?? { control: d.control, risky: [] } };
   const all = [...new Set(d.risky.map((r) => `"${truncate(r.name, 60)}"`))];
   const names = `${all.slice(0, 4).join(", ")}${all.length > 4 ? ` and ${all.length - 4} more` : ""}`;
+  const page = await pageOf(ctx.tabId, d.frameId);
   const blind = d.frame && !d.names.some(isRiskyLabel);
   const decision = await requestApproval("risky", ctx.tabId, {
     agent: ctx.agent,
@@ -69,7 +70,8 @@ async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): P
   if (decision === "deny") throw new HelmError("DENIED", `The user did not allow: ${verb} ${names}.`);
   // the yes is for exactly that: the same control, and nothing on it that the card did not say
   const now = await whatIs(ctx, d.frameId, at.t, o);
-  if (now.frameId !== d.frameId || now.control !== d.control || !now.risky.length || !covers(d, now))
+  const moved = (await pageOf(ctx.tabId, d.frameId)) !== page;
+  if (moved || now.frameId !== d.frameId || now.control !== d.control || !now.risky.length || !covers(d, now))
     throw new HelmError("DENIED", "The page changed while the user was deciding, so nothing was done.", "Look at the page and ask again.");
   return { ...checked, allowed: { control: d.control, risky: d.risky } };
 }

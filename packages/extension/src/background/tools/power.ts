@@ -299,8 +299,7 @@ export const powerTools = {
           `${a.method} is not available while the user is asked before risky clicks.`,
           "Use browser_click, browser_press or browser_type with trusted:true.",
         );
-      // as the page would read it, without the escapes of the wrapping
-      await guardScript(ctx, JSON.stringify(a.params ?? {}).replace(/\\(.)/g, "$1"));
+      await guardScript(ctx, stringsIn(a.params).join("\n"));
       const r = await cdp(ctx.tabId, a.method, a.params ?? {});
       const text = JSON.stringify(r, null, 1);
       return ok(text.length > 60_000 ? `${text.slice(0, 60_000)}\n… [truncated]` : text, `CDP ${a.method}`);
@@ -393,6 +392,12 @@ const CDP_ALLOWED_DOMAINS = new Set([
   "WebAudio",
   "WebAuthn",
 ]);
+
+/** Every text in the parameters, as it is: a script can be in any of them. */
+function stringsIn(v: unknown): string[] {
+  if (typeof v === "string") return [v];
+  return v && typeof v === "object" ? Object.values(v).flatMap(stringsIn) : [];
+}
 
 /** Methods that would step around a check Helm makes elsewhere: files, downloads, pictures, page copies. */
 const CDP_BYPASS: Record<string, string> = {
