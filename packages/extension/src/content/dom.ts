@@ -48,7 +48,7 @@ export function shadowOf(el: Element): ShadowRoot | null {
 // code that runs once per element looks at nodeType instead.
 const isElement = (n: Node): n is Element => n.nodeType === 1;
 /** The shadow root a node is in, if it is in one. */
-function shadowRootOf(n: Node): ShadowRoot | null {
+export function shadowRootOf(n: Node): ShadowRoot | null {
   const root = n.getRootNode();
   return root.nodeType === 11 && (root as ShadowRoot).host ? (root as ShadowRoot) : null;
 }
@@ -589,7 +589,7 @@ function matchLabel(label: string, near?: string, root?: Element): { el: Element
 
 // ───────── telling like things apart ─────────
 
-const parentOf = (n: Element): Element | null => n.parentElement ?? shadowRootOf(n)?.host ?? null;
+export const parentOf = (n: Element): Element | null => n.parentElement ?? shadowRootOf(n)?.host ?? null;
 const holds = (n: Element, other: Element | undefined): boolean => {
   for (let o: Element | null = other ?? null; o; o = shadowRootOf(o)?.host ?? null) if (n.contains(o)) return true;
   return false;

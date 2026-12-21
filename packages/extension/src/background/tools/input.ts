@@ -1,4 +1,14 @@
-import { base64Size, formatBytes, HelmError, isRiskyLabel, shortUrl, type ToolArgs, toErrorShape, truncate } from "@helm/shared";
+import {
+  base64Size,
+  formatBytes,
+  HelmError,
+  isRiskyLabel,
+  parseChord,
+  shortUrl,
+  type ToolArgs,
+  toErrorShape,
+  truncate,
+} from "@helm/shared";
 import type { Located } from "../../content/actions/pointer.ts";
 import type { OpResult } from "../../content/ops.ts";
 import { markSecret } from "../core/documents.ts";
@@ -20,8 +30,10 @@ interface Checked {
   t: Target;
   /** the frame was looked up and what is in it was checked, so the action may go nowhere else */
   here?: boolean;
+  /** what the user said yes to */
+  yes?: string;
 }
-type Asked = { x?: number; y?: number; sends?: boolean };
+type Asked = { x?: number; y?: number; sends?: boolean; types?: boolean };
 
 /** What an action would act on, and the frame it is in: found the way the action itself finds it. */
 async function whatIs(ctx: Ctx, frameId: number, t: Target, o: Asked = {}): Promise<{ frameId: number } & OpResult<"describe">> {
@@ -48,7 +60,7 @@ async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): P
   };
   const d = await risky();
   const checked = { ...at, frameId: d.frameId, here: true };
-  if (d.risk === undefined) return checked;
+  if (d.risk === undefined || d.risk === at.yes) return checked;
   const decision = await requestApproval("risky", ctx.tabId, {
     agent: ctx.agent,
     signal: ctx.signal,
@@ -58,10 +70,21 @@ async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): P
   const now = await risky();
   if (now.risk !== d.risk || now.frameId !== d.frameId)
     throw new HelmError("DENIED", "The page changed while the user was deciding, so nothing was done.", "Look at the page and ask again.");
-  return checked;
+  return { ...checked, yes: d.risk };
 }
 
-const PRESSES = /(^|\+)(enter|space| )$/i;
+/**
+ * Trusted input goes to what is under the point or has the focus, which may be something else than the target
+ * that was checked: a cover over it, or a field the page moved the focus to. So that is looked at too.
+ */
+const guardReal = (ctx: Ctx, was: Checked, verb: string, o: Asked): Promise<Checked> =>
+  guardRisky(ctx, { frameId: 0, t: {}, yes: was.yes }, verb, o);
+
+/** Does this key press buttons? Read the way it is pressed, so that "Return" and "Spacebar" count. */
+function presses(key: string): boolean {
+  const k = parseChord(key).key.key;
+  return k === "Enter" || k === " ";
+}
 
 /** Demo mode types and clicks at a human pace unless the call says otherwise. */
 const defaultPace = () => (store.settings.mode === "demo" ? "natural" : "fast");
@@ -74,7 +97,8 @@ export const inputTools = {
     },
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t, here } = await guardRisky(ctx, await aim(ctx, a), "Click", { x: a.x, y: a.y });
+      const checked = await guardRisky(ctx, await aim(ctx, a), "Click", { x: a.x, y: a.y });
+      const { frameId, t, here } = checked;
       const hasTarget = Boolean(t.ref || t.selector || t.label);
       const pace = a.pace ?? defaultPace();
       const trusted = await wantsTrusted(ctx, a.trusted, frameId);
@@ -89,6 +113,7 @@ export const inputTools = {
           y = loc.y;
           name = `${loc.role} "${truncate(loc.name, 50)}"`;
           step = loc.target;
+          await guardReal(ctx, checked, "Click", { x, y });
         } else await send(ctx.tabId, 0, "fx", { x, y, label: "Click" }).catch(() => {});
         await trustedClick(ctx.tabId, x, y, { button: a.button, clickCount: a.clickCount, modifiers: a.modifiers, pace });
         const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step, until: a.until });
@@ -111,7 +136,8 @@ export const inputTools = {
     caps: (a) => (a.secret !== undefined ? ["secret"] : []),
     async run(a, ctx) {
       const aimed = await aim(ctx, a);
-      const { frameId, t, here } = a.submit ? await guardRisky(ctx, aimed, "Submit", { sends: true }) : { ...aimed, here: false };
+      const checked: Checked = a.submit ? await guardRisky(ctx, aimed, "Submit", { sends: true, types: true }) : aimed;
+      const { frameId, t, here } = checked;
       const pace = a.pace ?? defaultPace();
       // a secret is typed by name: its value goes to the page and nowhere else
       const secret = a.secret === undefined ? undefined : secretFor(a.secret, await typingUrls(ctx.tabId, frameId));
@@ -127,7 +153,10 @@ export const inputTools = {
         // trusted keys go to whatever has focus: make sure the tab did not move on after the field was focused
         if (a.secret !== undefined) secretFor(a.secret, await typingUrls(ctx.tabId, frameId));
         await trustedText(ctx.tabId, text, pace);
-        if (a.submit) await trustedKey(ctx.tabId, "Enter");
+        if (a.submit) {
+          await guardReal(ctx, checked, "Submit", { sends: true });
+          await trustedKey(ctx.tabId, "Enter");
+        }
         const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step: loc.target, until: a.until });
         const shown = hidden ? `the secret "${a.secret}"` : loc.sensitive ? "•••" : `"${truncate(text, 40)}"`;
         return {
@@ -199,10 +228,13 @@ export const inputTools = {
     async run(a, ctx) {
       const aimed = await aim(ctx, a);
       // Enter and Space press a button as a click does, and Enter in a field sends its form
-      const { frameId, t, here } = PRESSES.test(a.key) ? await guardRisky(ctx, aimed, "Press", { sends: true }) : { ...aimed, here: false };
+      const pressing = presses(a.key);
+      const checked: Checked = pressing ? await guardRisky(ctx, aimed, "Press", { sends: true }) : aimed;
+      const { frameId, t, here } = checked;
       const trusted = await wantsTrusted(ctx, a.trusted, frameId);
       if (trusted) {
         const on = t.ref || t.selector || t.label ? (await send(ctx.tabId, frameId, "focus", t)).target : undefined;
+        if (pressing) await guardReal(ctx, checked, "Press", { sends: true });
         for (let i = 0; i < (a.repeat ?? 1); i++) await trustedKey(ctx.tabId, a.key);
         const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step: { role: "key", name: a.key }, on, until: a.until });
         return ok(`Pressed ${a.key}${(a.repeat ?? 1) > 1 ? ` ×${a.repeat}` : ""} (trusted).\n${r.text}`, `Pressed ${a.key}`);
@@ -290,6 +322,8 @@ export const inputTools = {
         const p2 = to
           ? await send(ctx.tabId, to.frameId, "locate", { ...to.t, noScroll: true })
           : { x: a.toX ?? 0, y: a.toY ?? 0, name: `${a.toX},${a.toY}` };
+        // let go on the thing it was pressed on, a drag is a click
+        await guardReal(ctx, from, "Drag", { x: p1.x, y: p1.y });
         await trustedDrag(ctx.tabId, p1, p2);
         const r = await act(ctx, "idle", {}, { snapshot: a.snapshot });
         return ok(`Dragged "${truncate(p1.name, 40)}" to "${truncate(p2.name, 40)}" (trusted).\n${r.text}`);

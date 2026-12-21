@@ -70,12 +70,12 @@
 
 ### Fixed
 
-- **"Ask before risky clicks" could be bypassed.** A button inside a frame, a click by position, a click on the icon inside a button, Enter on a button or in a form that pays, and an upload to such a button were not asked about. They are now, the action stays in the frame that was checked, and it is dropped when the page changed while you decided. A click by position on a frame is always asked about, because Helm cannot see from outside what is there.
+- **"Ask before risky clicks" could be bypassed.** A button inside a frame, a click by position, a click on the icon inside a button, Enter on a button or in a form that pays, and an upload to such a button were not asked about. They are now, the action stays in the frame that was checked, and it is dropped when the page changed while you decided. A click by position on a frame is always asked about, because Helm cannot see from outside what is there. Also asked about: keys written another way ("Return", "Spacebar"), a button lying over the one that was named and a field that passes the focus on (trusted input), a form whose button is an image or stands outside it, a form without a submit button that has a risky one, and an icon with a role of its own or drawn by a component.
 - **The upload question names the site the file goes to**, also when that is a frame from another site.
 - **A window opened on a file obeys the download rule.** With downloads set to never it was saved.
 - **A yes for a sensitive page no longer covers the cookies of another sensitive site** asked for at the same moment. Each gets its own question.
 - **A page that could not be opened left your own downloads from that site counted as the agent's**, so the download rule could cancel them.
-- **Watches belong to the agent that started them.** Waiting or stopping without an id read or ended the watches of every agent. News that comes with a page reload is reported too.
+- **Watches belong to the agent that started them.** Waiting or stopping without an id read or ended the watches of every agent. Naming another agent's watch by its id is refused too, also between two sessions of the same agent that run side by side. News that comes with a page reload is reported too.
 - **Waits** know errors in French, Spanish, German, Arabic and more, no longer see "error" inside longer words, accept any of several controls with the same name, keep to the part of the page they were given, and count that part going away as a change.
 - **Typing in the same field of two tabs kept one step** in a recorded flow, and a flow's other tabs could be closed as unused.
 - **A click that copies a link and opens a tab** did only the first.

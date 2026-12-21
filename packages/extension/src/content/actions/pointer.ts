@@ -5,8 +5,10 @@ import {
   deepActiveElement,
   deepElementFromPoint,
   describe,
+  parentOf,
   resolve,
   roleOf,
+  shadowRootOf,
   type Target,
   type TargetArgs,
   targetOf,
@@ -14,7 +16,7 @@ import {
 import { type ActionResult, center, focusOn, mouse } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { waitIdle } from "../wait.ts";
-import { defaultButton } from "./type.ts";
+import { buttonsOf, defaultButton, editableTarget } from "./type.ts";
 
 /** The element the last synthetic hover entered; the next hover leaves it first, as a real pointer would. */
 let hovered: Element | null = null;
@@ -93,21 +95,49 @@ export async function drag(a: { from: string; to?: string; toX?: number; toY?: n
 /** What a click there counts as a click on: the control itself, also when the target is the icon or text in it. */
 export const CONTROL = "a[href],button,summary,label,input,select,textarea,[role],[onclick],[tabindex]";
 
+/** What does something when it, or anything drawn in it, is clicked. */
+const PRESSABLE =
+  "a[href],button,summary,label,input,select,textarea,[role=button],[role=link],[role=menuitem],[role=option],[role=tab],[role=switch],[role=checkbox],[role=radio]";
+
+/** The button, link or label a click on this element presses, also from inside a component, and the component around it. */
+function pressedBy(el: Element): Element[] {
+  let n: Element | null = el;
+  while (n && !n.matches(PRESSABLE)) n = n.assignedSlot ?? parentOf(n);
+  if (!n) return [];
+  const host = shadowRootOf(n)?.host;
+  const labelled = n.closest("label")?.control;
+  return [n, ...(labelled ? [labelled] : []), ...(host?.hasAttribute("aria-label") ? [host] : [])];
+}
+
+/** What Enter in this element presses: the form's default button. A form without one may do anything, so all its buttons. */
+function sentWith(el: Element): Element[] {
+  const form = (el as HTMLInputElement).form ?? el.closest("form");
+  if (!form) return [];
+  const button = defaultButton(form);
+  return button ? [button] : buttonsOf(form);
+}
+
 /**
  * What an action is about to act on, asked before it does: the element, the control it is part of and, with
- * `sends`, the button a form is sent with. Without a target it is the point, else the element with the focus.
+ * `sends`, the button a form is sent with. With `types` that is the form of the field the text goes to.
+ * Without a target it is the point, else the element with the focus.
  */
 export async function whatIs(
-  t: TargetArgs & { x?: number; y?: number; sends?: boolean },
+  t: TargetArgs & { x?: number; y?: number; sends?: boolean; types?: boolean },
 ): Promise<{ role: string; name: string; names: string[]; frame?: boolean }> {
   const aimed = t.ref || t.selector || t.label;
   const at = t.x === undefined || t.y === undefined ? deepActiveElement() : deepElementFromPoint(t.x, t.y);
   const el = aimed ? (await locateTarget(t)).el : at;
   if (!el) return { role: "", name: "", names: [] };
   const control = el.closest(CONTROL);
-  const form = t.sends ? ((el as HTMLInputElement).form ?? el.closest("form")) : null;
-  const parts = [el, control, form && defaultButton(form)];
-  const names = parts.flatMap((p) => (p ? [accName(p)] : [])).filter(Boolean);
+  const parts = new Set([el, ...(control ? [control] : []), ...pressedBy(el)]);
+  if (t.sends) {
+    // text goes to the field in the target, and keys to what has the focus in it
+    const active = deepActiveElement();
+    const gets = t.types ? editableTarget(el) : aimed && active && el.contains(active) ? active : el;
+    for (const p of [gets, ...pressedBy(gets), ...sentWith(el), ...sentWith(gets)]) parts.add(p);
+  }
+  const names = [...new Set([...parts].map(accName))].filter(Boolean);
   // a real click or key goes on into the frame, and what it meets there cannot be told from out here
   const frame = /^i?frame$/i.test(el.tagName);
   return { role: roleOf(control ?? el), name: accName(el), names, ...(frame ? { frame } : {}) };

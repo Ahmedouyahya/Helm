@@ -5,6 +5,9 @@
 <p><button id="trash" aria-label="Delete draft"><svg id="icon" width="24" height="24"><rect width="24" height="24"></rect></svg></button></p>
 <p><button id="safe">Refresh</button></p>
 <form id="pay"><label>Card holder <input id="holder"></label> <button>Pay now</button></form>
+<p style="position: relative"><button id="next">Next step</button><button id="cover" style="position: absolute; left: 0; top: 0; width: 200px; height: 100%; opacity: 0.01">Delete all</button></p>
+<p><input id="jump" aria-label="Coupon"></p>
+<form id="away"><label>Amount <input id="amount"></label></form><button form="away" aria-label="Transfer"><span id="arrow" role="img" aria-label="Arrow">&gt;</span></button>
 <p id="out">nothing</p>
 <iframe id="frame" title="Other site" width="400" height="160"></iframe>
 <script>
@@ -14,6 +17,13 @@
   pay.onsubmit = (e) => {
     e.preventDefault();
     did("pay");
+  };
+  next.onclick = () => did("next");
+  cover.onclick = () => did("cover");
+  jump.onfocus = () => trash.focus();
+  away.onsubmit = (e) => {
+    e.preventDefault();
+    did("away");
   };
   onmessage = (e) => did(e.data);
   frame.src = `${new URLSearchParams(location.search).get("other") ?? ""}/risky-frame.html`;

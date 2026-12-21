@@ -1,6 +1,7 @@
 import { HelmError, pageKey, truncate, WATCH_LIMITS } from "@helm/shared";
 import type { WatchView } from "../../common/types.ts";
 import { sessionReady } from "../core/carry.ts";
+import { alongside } from "../core/sessions.ts";
 import { siteOf, store } from "../core/store.ts";
 import { allowedAt } from "../policy/enforce.ts";
 import type { Holder } from "./agent-tabs.ts";
@@ -89,12 +90,25 @@ async function arm(w: Watch, url: string | undefined): Promise<{ found: boolean;
   return r;
 }
 
-/** The watches a call means: the one it names, else its session's own, else those the same agent left from before a restart. */
+/** Is it this caller's to read and end: started by its session, or left by the same agent from before a restart? */
+function belongs(w: Watch, by: Holder | undefined): boolean {
+  if (!by?.session || w.session === by.session.id) return true;
+  return w.agent === by.agent && !alongside(w.session, by.session.id);
+}
+
+/** The watches a call means: the one it names if that is its own, else its session's, else those it left before a restart. */
 function meant(id: string | undefined, by: Holder | undefined): Watch[] {
-  if (id) return watches.filter((w) => w.id === id);
-  if (!by?.session) return watches;
-  const own = watches.filter((w) => w.session === by.session?.id);
-  return own.length ? own : watches.filter((w) => w.agent === by.agent);
+  const may = watches.filter((w) => belongs(w, by));
+  if (id) return may.filter((w) => w.id === id);
+  const own = may.filter((w) => w.session === by?.session?.id);
+  return by?.session && own.length ? own : may;
+}
+
+/** Why a call got no watch: there is none, or it is another agent's. */
+export function noWatch(id: string | undefined): string {
+  const w = id && watches.find((x) => x.id === id);
+  if (w) return `Watch ${id} was started by ${w.agent} in another session, so it is not yours to read or stop.`;
+  return id ? `There is no watch ${id} (it was stopped, or its tab closed).` : "Nothing is being watched.";
 }
 
 export async function startWatch(tabId: number, by: Holder, a: { selector?: string; contains?: string; name?: string }): Promise<string> {
@@ -232,12 +246,7 @@ function drain(list: Watch[]): string {
 export async function waitForWatch(id: string | undefined, ms: number, signal: AbortSignal, by?: Holder): Promise<string> {
   await watchReady;
   const mine = () => meant(id, by);
-  if (!mine().length)
-    throw new HelmError(
-      "INVALID_ARGS",
-      id ? `There is no watch ${id} (it was stopped, or its tab closed).` : "Nothing is being watched.",
-      'Start one with browser_watch {action:"start"}.',
-    );
+  if (!mine().length) throw new HelmError("INVALID_ARGS", noWatch(id), 'Start one with browser_watch {action:"start"}.');
   let news = drain(mine());
   if (!news) {
     await new Promise<void>((resolve) => {

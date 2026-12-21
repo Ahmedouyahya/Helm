@@ -5,6 +5,7 @@ import { loadBackground, tick } from "../../support/background.ts";
 const { fake, store, reset, ownedTab } = await loadBackground();
 const secrets = await import("../../../packages/extension/src/background/services/secrets.ts");
 const watch = await import("../../../packages/extension/src/background/services/watch.ts");
+const { sessionCall } = await import("../../../packages/extension/src/background/core/sessions.ts");
 const update = await import("../../../packages/extension/src/background/services/update.ts");
 
 beforeEach(reset);
@@ -195,6 +196,29 @@ describe("watches", () => {
     await watch.startWatch(a.id, me, {});
     expect(await watch.stopWatches(undefined, holder("s3"))).toBe(1);
     expect(mine).toBeTruthy();
+  });
+
+  it("keeps a watch from another agent also by its id, and from one of the same name that runs next to it", async () => {
+    const t = ownedTab({ url: "https://a.test/" });
+    const id = /as (w\d+)/.exec(await watch.startWatch(t.id, me, {}))?.[1];
+    await watch.onWatchEvent(t.id, t.url, id, ["private"], 0);
+    const other = holder("s9", "Other");
+    await expect(watch.waitForWatch(id, 10, signal(), other)).rejects.toThrow(/started by Agent in another session/);
+    expect(await watch.stopWatches(id, other)).toBe(0);
+    // two sessions of one agent: the first is there as long as a call of it runs, or when it calls again
+    const twin = holder("twin");
+    const running = sessionCall("s1");
+    sessionCall("twin")();
+    expect(await watch.stopWatches(undefined, twin)).toBe(0);
+    await expect(watch.waitForWatch(id, 10, signal(), twin)).rejects.toThrow(/another session/);
+    running();
+    sessionCall("s1")();
+    expect(await watch.stopWatches(id, twin)).toBe(0);
+    // it stopped calling before this one came: a restart, which finds what it left
+    sessionCall("later")();
+    expect(await watch.waitForWatch(id, 10, signal(), holder("later"))).toContain("private");
+    // the user's button
+    expect(await watch.stopWatches(id)).toBe(1);
   });
 
   it("tells a page that loads again what it had shown, and another page of the site nothing", async () => {

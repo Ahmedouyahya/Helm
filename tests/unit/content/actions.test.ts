@@ -38,12 +38,66 @@ describe("what an action is about to press", () => {
   it("names the control an icon is in, and the button that sends the form", async () => {
     page('<button aria-label="Delete draft"><b id="i">x</b></button><form><input id="q" aria-label="Name"><button>Pay now</button></form>');
     expect((await whatIs({ selector: "#i" })).names).toContain("Delete draft");
-    expect((await whatIs({ selector: "#q" })).names).toEqual(["Name", "Name"]);
+    expect((await whatIs({ selector: "#q" })).names).toEqual(["Name"]);
     expect((await whatIs({ selector: "#q", sends: true })).names).toContain("Pay now");
     document.querySelector("button")?.focus();
     expect((await whatIs({})).names).toContain("Delete draft");
     page('<iframe id="f" title="Shop"></iframe>');
     expect(await whatIs({ selector: "#f" })).toMatchObject({ frame: true });
+  });
+
+  const sent = async (sel: string, types = false) => (await whatIs({ selector: sel, sends: true, types })).names;
+
+  it("finds the button that sends the form the way the browser does", async () => {
+    // a button elsewhere that names the form, an image button, and a type that is no type
+    for (const html of [
+      '<form id="f"><input id="q"></form><button form="f">Pay now</button>',
+      '<button form="f">Pay now</button><form id="f"><input id="q"><button>Save</button></form>',
+      '<form><input id="q"><input type="image" alt="Pay now"></form>',
+      '<form><input id="q"><button type="nonsense">Pay now</button></form>',
+      '<form id="o"></form><form><button form="o">Save</button><input id="q"><button>Pay now</button></form>',
+      // no button sends it: the page does something of its own on Enter
+      '<form><input id="q"><button type="button">Save</button><button type="button">Pay now</button></form>',
+    ]) {
+      page(html);
+      expect(await sent("#q"), html).toContain("Pay now");
+    }
+    page('<form><input id="q"><button>Search</button><button>Delete all</button></form>');
+    expect(await sent("#q")).not.toContain("Delete all");
+  });
+
+  it("sends a form with the button it named", async () => {
+    page('<form id="f"><input id="q"></form><button form="f" name="go" value="pay">Pay now</button>');
+    let by: string | null | undefined;
+    document.querySelector("form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      by = e.submitter?.textContent;
+    });
+    await type({ selector: "#q", text: "x", clear: true, submit: true });
+    expect(by).toBe("Pay now");
+  });
+
+  it("looks at the field the text goes to, and at what has the focus inside the target of a key", async () => {
+    page('<div id="w"><form><input id="q" aria-label="Card"><button>Pay now</button></form></div>');
+    expect(await sent("#w")).not.toContain("Card");
+    expect(await sent("#w", true)).toEqual(expect.arrayContaining(["Card", "Pay now"]));
+    page('<div id="w" aria-label="Box"><button id="b">Pay now</button></div>');
+    document.getElementById("b")?.focus();
+    expect(await sent("#w")).toContain("Pay now");
+  });
+
+  it("names the button around an icon with a role, a label's button, and a component", async () => {
+    page('<button aria-label="Delete draft"><span role="img" id="i" aria-label="Bin">x</span></button>');
+    expect((await whatIs({ selector: "#i" })).names).toEqual(["Bin", "Delete draft"]);
+    page('<label for="b" id="l">Go on</label><input type="submit" id="b" value="Pay now">');
+    expect((await whatIs({ selector: "#l" })).names).toContain("Pay now");
+    page('<button aria-label="Delete draft"><x-icon id="x"></x-icon></button><x-button aria-label="Pay now"><b id="s">x</b></x-button>');
+    const icon = document.getElementById("x")?.attachShadow({ mode: "open" }) as ShadowRoot;
+    icon.innerHTML = '<i tabindex="0">x</i>';
+    (icon.querySelector("i") as HTMLElement).focus();
+    expect((await whatIs({})).names).toContain("Delete draft");
+    (document.querySelector("x-button") as Element).attachShadow({ mode: "open" }).innerHTML = "<button><slot></slot></button>";
+    expect((await whatIs({ selector: "#s" })).names).toContain("Pay now");
   });
 });
 

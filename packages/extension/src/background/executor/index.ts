@@ -14,6 +14,7 @@ import type { Activity } from "../../common/types.ts";
 import { asHelmError, raceSignal } from "../core/cancellation.ts";
 import { ACTIVITY_RESULT_CHARS, DEFAULT_AGENT } from "../core/config.ts";
 import { documentsReady } from "../core/documents.ts";
+import { sessionCall } from "../core/sessions.ts";
 import { store } from "../core/store.ts";
 import { enforce } from "../policy/enforce.ts";
 import type { Capability } from "../policy/rules.ts";
@@ -120,6 +121,7 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
   call.ctrl = ctrl;
   live.set(opts.id, call);
 
+  const ended = sessionCall(opts.session?.id);
   const agent = opts.session?.label ?? DEFAULT_AGENT;
   const activity = record(tool, rawArgs, agent, opts);
   let phrase: Phrase | undefined;
@@ -218,6 +220,7 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
     });
     throw HelmError.from(shape);
   } finally {
+    ended();
     unlink();
     if (live.get(opts.id) === call) live.delete(opts.id);
     store.clearRunning(opts.id);

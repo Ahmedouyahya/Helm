@@ -233,10 +233,15 @@ export function submitFrom(el: Element): string {
   return "pressed Enter";
 }
 
-/** The button Enter in a field of this form presses. */
+/** The buttons of a form, in the order of the page: also image buttons, and those that name it from outside (form="id"). */
+export function buttonsOf(form: HTMLFormElement): HTMLButtonElement[] {
+  const all = (form.getRootNode() as Document | ShadowRoot | Element).querySelectorAll<HTMLButtonElement>("button,input");
+  return Array.from(all).filter((b) => b.form === form && (b.localName === "button" || /^(submit|image|button)$/.test(b.type)));
+}
+
+/** The button Enter in a field of this form presses: its first submit button. */
 export function defaultButton(form: HTMLFormElement): HTMLButtonElement | null {
-  const b = form.querySelector<HTMLButtonElement>("button[type=submit],input[type=submit],button:not([type])");
-  return b?.form === form ? b : null;
+  return buttonsOf(form).find((b) => b.type === "submit" || (b as HTMLElement as HTMLInputElement).type === "image") ?? null;
 }
 
 /**

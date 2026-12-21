@@ -1201,6 +1201,10 @@ async function main() {
           ["browser_press", { label: "Card holder", key: "Enter" }, /Pay now/],
           ["browser_type", { label: "Card holder", text: "Ada", submit: true }, /Pay now/],
           ["browser_upload", { label: "Delete draft", paths: [doc] }, /Delete draft/],
+          ["browser_press", { label: "Delete draft", key: "Return" }, /Delete draft/],
+          ["browser_press", { label: "Delete draft", key: "Spacebar" }, /Delete draft/],
+          ["browser_press", { label: "Amount", key: "Enter" }, /Transfer/],
+          ["browser_click", { selector: "#arrow" }, /Transfer/],
         ]) {
           const [r, a] = await Promise.all([on(tool, args), answerNext("deny")]);
           assert(r.isError && /did not allow/.test(r.text), `${tool} ${JSON.stringify(args)}: ${r.text}`);
@@ -1213,6 +1217,26 @@ async function main() {
         );
         const [blind, ask] = await Promise.all([on("browser_click", box), answerNext("deny")]);
         assert(blind.isError && /inside a frame/.test(ask.reason), `${blind.text} ${ask.reason}`);
+        // a trusted click lands on what lies on top, and a trusted key on what has the focus by then
+        if (!FIREFOX) {
+          await evalSw("__helm.store.settings.autoDeep = true");
+          try {
+            for (const [tool, args, what] of [
+              ["browser_click", { label: "Next step", trusted: true }, /Delete all/],
+              ["browser_press", { label: "Coupon", key: "Enter", trusted: true }, /Delete draft/],
+            ]) {
+              const [r, a] = await Promise.all([on(tool, args), answerNext("deny")]);
+              assert(r.isError && /did not allow/.test(r.text) && what.test(a.reason), `${r.text} ${a.reason}`);
+            }
+            assert(/nothing"?$/.test((await did()).trim()), `something was done: ${await did()}`);
+            const [sure, once] = await Promise.all([on("browser_click", { label: "Delete all", trusted: true }), answerNext("once")]);
+            okText(sure, /\(trusted\)/);
+            assert(/Delete all/.test(once.reason) && /cover/.test(await did()), `${once.reason} ${await did()}`);
+          } finally {
+            await on("browser_deep_mode", { enable: false });
+            await evalSw("__helm.store.settings.autoDeep = false");
+          }
+        }
         // a yes does it, and what is not risky is not asked about
         const [yes] = await Promise.all([on("browser_click", { label: "Delete account" }), answerNext("once")]);
         okText(yes, /Clicked/);

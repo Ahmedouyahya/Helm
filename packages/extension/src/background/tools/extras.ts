@@ -20,7 +20,7 @@ import {
 import { checkText } from "../services/guard.ts";
 import { listSecrets } from "../services/secrets.ts";
 import { checkUpdate, installUpdate, reloadSoon, updateText } from "../services/update.ts";
-import { listWatches, startWatch, stopWatches, waitForWatch } from "../services/watch.ts";
+import { listWatches, noWatch, startWatch, stopWatches, waitForWatch } from "../services/watch.ts";
 import { ok } from "./common.ts";
 import { byAction, type ToolSpecs } from "./types.ts";
 
@@ -62,7 +62,7 @@ export const extraTools = {
       if (a.action === "list") return ok(await listWatches(ctx));
       if (a.action === "stop") {
         const n = await stopWatches(a.id, ctx);
-        if (!n && a.id) throw new HelmError("INVALID_ARGS", `There is no watch ${a.id}.`);
+        if (!n && a.id) throw new HelmError("INVALID_ARGS", noWatch(a.id));
         return ok(n ? `Stopped ${n} watch${n === 1 ? "" : "es"}.` : "Nothing was being watched.");
       }
       // a batch holds its tab's turn for as long as it runs: a long wait inside one would freeze the tab
