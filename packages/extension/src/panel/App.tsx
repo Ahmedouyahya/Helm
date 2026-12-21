@@ -2,7 +2,7 @@ import { Activity as ActivityIcon, AppWindow, Gauge, MessageSquare, Route, Setti
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ActivityFeed } from "./components/Activity.tsx";
-import { Approvals, Header, Hero, OfflineBanner, PausedBanner, TabStrip, WatchBar } from "./components/Cockpit.tsx";
+import { Approvals, Header, Hero, OfflineBanner, PausedBanner, TabStrip, UpdateBanner, WatchBar } from "./components/Cockpit.tsx";
 import { FlowsView } from "./components/Flows.tsx";
 import { Inspector } from "./components/inspector/Inspector.tsx";
 import { Onboarding } from "./components/Onboarding.tsx";
@@ -45,6 +45,7 @@ export function App() {
           <PausedBanner key="paused" />
           <OfflineBanner key="offline" />
         </AnimatePresence>
+        <UpdateBanner />
         <WatchBar />
         {onboarding && view === "activity" ? (
           <Onboarding />
@@ -69,7 +70,7 @@ export function App() {
         )}
         {onboarding && view === "activity" && <Approvals />}
         <Tour />
-        <nav className="shrink-0 border-t hairline" aria-label="Views">
+        <nav className="shrink-0 border-t hairline" aria-label={t("nav.label")}>
           <div className="flex px-1.5 pt-1">
             {NAV.map((n) => (
               <button

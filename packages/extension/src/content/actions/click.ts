@@ -1,8 +1,10 @@
 import { HelmError } from "@helm/shared/errors";
 import type { Modifier } from "@helm/shared/keys";
+import { locateTarget } from "../await.ts";
 import { abortCheck } from "../cancel.ts";
-import { announce, deepElementFromPoint, describe, resolve, type TargetArgs, targetOf } from "../dom.ts";
-import { type ActionResult, buttonsMask, center, coveredBy, mods, mouse } from "../input.ts";
+import { announce, deepElementFromPoint, describe, type TargetArgs, targetOf } from "../dom.ts";
+import { clickEvent } from "../effects.ts";
+import { type ActionResult, buttonsMask, center, coveredBy, focusOn, mods, mouse } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
 import { invalidNote } from "./type.ts";
@@ -10,7 +12,7 @@ import { invalidNote } from "./type.ts";
 export async function click(
   t: TargetArgs & { button?: "left" | "right" | "middle"; clickCount?: number; modifiers?: Modifier[]; natural?: boolean },
 ): Promise<ActionResult> {
-  const { el, healed } = resolve(t);
+  const { el, healed } = await locateTarget(t, true);
   await reveal(el);
   const desc = describe(el);
   const target = targetOf(el);
@@ -20,9 +22,10 @@ export async function click(
   const submitter = el.closest("button,input[type=submit],input[type=image]") as HTMLButtonElement | null;
   const invalid = submitter?.type === "submit" && submitter.form && !submitter.formNoValidate ? invalidNote(submitter.form) : "";
   announce(target);
-  await dispatchClick(el, x, y, t.button ?? "left", t.clickCount ?? 1, t.modifiers, t.natural ? "natural" : "fast");
+  const elsewhere = leadsElsewhere(el);
+  const taken = await dispatchClick(el, x, y, t.button ?? "left", t.clickCount ?? 1, t.modifiers, t.natural ? "natural" : "fast");
   overlay.ripple();
-  await waitIdle();
+  await waitIdle(undefined, undefined, true, taken && elsewhere);
   const notes: string[] = [];
   if (healed) notes.push(healed);
   if (invalid) notes.push(`Form not submitted: ${invalid}`);
@@ -33,6 +36,14 @@ export async function click(
   return { summary: [`${verb} ${desc}`, ...notes].join("\n"), target };
 }
 
+/** Is this (in) a link to another page of the site? One the page handles itself is a promise to go there. */
+function leadsElsewhere(el: Element): boolean {
+  const a = el.closest("a[href]");
+  if (!(a instanceof HTMLAnchorElement) || /^_blank$/i.test(a.target) || a.hasAttribute("download")) return false;
+  return a.origin === location.origin && a.pathname + a.search !== location.pathname + location.search;
+}
+
+/** Click an element the way a mouse does. Resolves to true when the page cancelled the click to handle it itself. */
 export async function dispatchClick(
   el: Element,
   x: number,
@@ -41,7 +52,8 @@ export async function dispatchClick(
   count: number,
   m?: Modifier[],
   pace: "fast" | "natural" = "fast",
-): Promise<void> {
+): Promise<boolean> {
+  let taken = false;
   const natural = pace === "natural";
   const check = abortCheck();
   const b = button === "left" ? 0 : button === "middle" ? 1 : 2;
@@ -56,19 +68,20 @@ export async function dispatchClick(
     mouse(el, "mousedown", x, y, { ...md, button: b, buttons: buttonsMask(b), detail: i });
     if (i === 1 && el instanceof HTMLElement && document.activeElement !== el) {
       const focusable = el.closest("a[href],button,input,select,textarea,[tabindex],[contenteditable]") as HTMLElement | null;
-      focusable?.focus({ preventScroll: true });
+      if (focusable) focusOn(focusable, { preventScroll: true });
     }
     if (natural) await sleep(45 + Math.random() * 70);
     check();
     mouse(el, "pointerup", x, y, { ...md, button: b, detail: i });
     mouse(el, "mouseup", x, y, { ...md, button: b, detail: i });
     if (button === "left") {
-      mouse(el, "click", x, y, { ...md, button: 0, detail: i });
+      taken = !clickEvent(el, () => mouse(el, "click", x, y, { ...md, button: 0, detail: i }));
     } else if (button === "middle") mouse(el, "auxclick", x, y, { ...md, button: 1, detail: i });
     if (natural && i < count) await sleep(70 + Math.random() * 60);
   }
   if (button === "right") mouse(el, "contextmenu", x, y, { ...md, button: 2 });
   if (count >= 2 && button === "left") mouse(el, "dblclick", x, y, { ...md, button: 0, detail: 2 });
+  return taken;
 }
 
 export async function clickAt(a: {
@@ -81,9 +94,12 @@ export async function clickAt(a: {
 }): Promise<ActionResult> {
   const el = deepElementFromPoint(a.x, a.y);
   if (!el) throw new HelmError("ELEMENT_NOT_FOUND", `Nothing at ${a.x},${a.y} (viewport is ${innerWidth}×${innerHeight}).`);
+  const control = el.closest("a[href],button,summary,label,input,select,textarea,[role],[onclick],[tabindex]") ?? el;
+  const target = targetOf(control);
   await overlay.pointAt(a.x, a.y, "Click");
+  announce(target);
   await dispatchClick(el, a.x, a.y, a.button ?? "left", a.clickCount ?? 1, a.modifiers, a.natural ? "natural" : "fast");
   overlay.ripple();
   await waitIdle();
-  return { summary: `Clicked ${describe(el)} at ${Math.round(a.x)},${Math.round(a.y)}` };
+  return { summary: `Clicked ${describe(el)} at ${Math.round(a.x)},${Math.round(a.y)}`, target };
 }

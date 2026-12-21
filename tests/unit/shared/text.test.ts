@@ -1,4 +1,4 @@
-import { capText, hostMatches, isRiskyLabel, normalizeText, shortUrl } from "@helm/shared";
+import { capText, formatBytes, hostMatches, isRiskyLabel, normalizeText, shortUrl } from "@helm/shared";
 import { describe, expect, it } from "vitest";
 
 describe("normalizeText", () => {
@@ -47,5 +47,13 @@ describe("shortUrl", () => {
     expect(shortUrl("https://example.com/a?b=1")).toBe("example.com/a?b=1");
     expect(shortUrl(`https://e.com/${"x".repeat(100)}`, 20)).toHaveLength(20);
     expect(shortUrl("not a url")).toBe("not a url");
+  });
+});
+
+describe("formatBytes", () => {
+  it("picks a unit", () => {
+    expect(formatBytes(10)).toBe("10 B");
+    expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatBytes(3 * 1024 * 1024)).toBe("3.0 MB");
   });
 });

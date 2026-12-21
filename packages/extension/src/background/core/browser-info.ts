@@ -5,15 +5,17 @@ interface Brand {
 type Nav = Pick<Navigator, "userAgent"> & { userAgentData?: { brands: Brand[] }; brave?: unknown };
 
 export interface BrowserInfo {
-  /** "Brave 158", "Microsoft Edge 140", "Google Chrome 141", "Chromium" */
+  /** "Brave 158", "Microsoft Edge 140", "Google Chrome 141", "Firefox 160", "Chromium" */
   label: string;
   name: string;
-  /** Chromium engine version, "" when unknown */
+  /** engine version, "" when unknown */
   version: string;
 }
 
-/** Which Chromium browser runs the extension, from UA client hints with a user-agent fallback. */
+/** Which browser runs the extension, from UA client hints with a user-agent fallback. */
 export function browserInfo(nav: Nav = navigator as Nav): BrowserInfo {
+  const gecko = /Firefox\/(\d+)/.exec(nav.userAgent)?.[1];
+  if (gecko) return { label: `Firefox ${gecko}`, name: "Firefox", version: gecko };
   const brands = nav.userAgentData?.brands ?? [];
   const brand = brands.find((b) => !/Not.?A.?Brand|Chromium/i.test(b.brand));
   const engine = brands.find((b) => /Chrom/i.test(b.brand))?.version ?? /Chrome\/(\d+)/.exec(nav.userAgent)?.[1] ?? "";

@@ -1,5 +1,6 @@
 import type { ToolImage } from "@helm/shared";
 import { holdsSecret } from "../core/documents.ts";
+import { captureTab } from "../core/firefox.ts";
 import { base64ToBytes, bytesToBase64 } from "./base64.ts";
 import { cdp, isAttached } from "./cdp.ts";
 import { withMasks } from "./privacy.ts";
@@ -10,8 +11,8 @@ const GLANCE_QUALITY = 60;
 
 /**
  * A picture of the tab as it is now, for "screen view: every step". Only when it costs the user
- * nothing: the tab is in deep mode, or it is the one showing in its window. A background tab is
- * never brought forward for this; the result then simply has no picture.
+ * nothing: the tab is in deep mode, it is the one showing in its window, or the browser can picture
+ * a tab where it is (Firefox). A background tab is never brought forward for this; the result then simply has no picture.
  */
 export async function glance(tabId: number): Promise<ToolImage | null> {
   // the caller asked the policy first (executor/result.ts); this is a second, cheap check
@@ -31,9 +32,13 @@ async function take(tabId: number): Promise<ToolImage | null> {
     if (isAttached(tabId))
       data = (await cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "jpeg", quality: GLANCE_QUALITY })).data;
     else {
-      const tab = await chrome.tabs.get(tabId);
-      if (!tab.active) return null;
-      const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: GLANCE_QUALITY });
+      let shot = captureTab(tabId, { format: "jpeg", quality: GLANCE_QUALITY });
+      if (!shot) {
+        const tab = await chrome.tabs.get(tabId);
+        if (!tab.active) return null;
+        shot = chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: GLANCE_QUALITY });
+      }
+      const url = await shot;
       data = url.slice(url.indexOf(",") + 1);
     }
     return { data: await fit(data), mimeType: "image/jpeg" };

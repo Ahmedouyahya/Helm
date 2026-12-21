@@ -4,6 +4,22 @@
 
 ### Added
 
+- **Waiting for the change you mean.** Actions take `until: "Order placed"` and answer when it shows up. `browser_wait_for` takes several outcomes at once (`any`), any change in one part of the page (`change` with `within`), and a control that must become usable (`label`). The page itself reports the change, so the answer comes at once, in background tabs, across page loads and in frames, and it includes the part of the page where it happened. An error the page announces meanwhile ends the wait.
+- **`browser_fill`** sets all the fields of a form in one call, text, dropdowns, checkboxes, sliders and secrets, and can submit it.
+- **Targets that are not guessed.** `near` picks one of several elements that share a name by text from its row or card; snapshots show that text as `in="..."`. "Delete" with three matches is refused with the choices instead of clicking the first. Labels are also found inside frames, and an action gives a target that is still being drawn a moment to appear.
+- **A site map worth opening.** Helm also learns a site's menu and the names of its form fields. `browser_memory` can `go` to a remembered page in one call and `find` something in everything remembered. Steps that are gone are forgotten, and hints name the control they mean. Inspect → Map shows the pages as a tree with the current one marked, and you can search it, open pages, add notes and remove what is wrong.
+- **Flows:** run one for a list of values (`each`), steps that may be missing (`skip: "always"`), steps in tabs a flow opened, values asked for in the panel, undo while recording, and renaming, removing or relaxing steps of a saved flow.
+- **Updates in one click.** The panel says when a newer Helm is out or a newer build is on disk. **Update now**, or `browser_update {action:"install"}`, pulls, builds and reloads; a failed update puts the old version back. Settings → Updates can look once a day and install by itself; it is off until you turn it on. Tabs, watches and a recording survive the reload.
+- **Firefox** 140 and newer. Everything except deep mode works, and tools that need it say so at once. `npm run quickstart -- --browser firefox` sets it up; the bridge accepts Firefox only when told to (`HELM_FIREFOX=1`). Full-page and background-tab screenshots need no debugger there. `npm run e2e:firefox` runs the end-to-end suite in Firefox. See `docs/FIREFOX.md`.
+- **Tabs that look after themselves.** Each agent gets its own tab group, or all agents one window of their own behind yours. Tabs an agent leaves unused close after 30 minutes and yours are given back; pinned, playing and watched tabs stay, and so does the one in front of you. `browser_tab_close` can end a whole task: `{all:true, keep:[...]}` closes the agent's tabs, gives back yours and leaves the result open. The panel's Tabs view lists tabs by agent, keeps one open with a pin, and reopens closed ones.
+- **Settings for tabs and files.** Where agent tabs open, how they are grouped, when they close, how many one agent may have, and ask, allow or never for taking over your tabs, closing them, downloads and uploads. Files can go to a folder of their own.
+- **Files the agent saved** are listed in the Tabs view with progress, cancel and "Show in folder". A click that downloads something names the file in its result, and `browser_download {action:"cancel"}` stops one.
+- **Uploads work the way pages do them.** `browser_upload` takes the page's own upload button, a hidden or freshly made file field, a label or a drop area, and a click that would open a file chooser says so. `~/` paths work, and office and media files get their type.
+- **New tabs and copies that a click asks for.** Browsers refuse `window.open`, `target="_blank"` links and "Copy" buttons after a click that is not a real one, so these failed without a word. Helm now does what the click would have done: the tab opens in the background, belongs to the agent and is named in the result with its id, and the copied text is written and quoted. Only while an action on that tab runs, one tab per action, web addresses only.
+- **Pages that do not load say why** (`NAVIGATION_FAILED`: refused, no such server, certificate, port), and pages that come with an HTTP error say its status. An address that is a download says so instead of leaving an empty tab.
+- **More fields.** `browser_type` sets color and range inputs, and date, time, month and week inputs at any pace.
+- **Frames without an address** (`srcdoc`, sandboxed, blank) are in snapshots, with refs that work.
+- **Firefox:** JSON files are read although Firefox shows them in a viewer of its own, and **Settings → Scripts on strict pages** lets `browser_eval` run on sites whose security policy forbids it.
 - **Flows.** `browser_flow` records steps (the agent's own, or the user's from the panel) and replays them inside the extension with no model in the loop, so repeated work costs one call. Steps are kept by label; passwords become placeholders. Hand-off steps pause a run for the agent or the user and it carries on after. A failed step pauses the run; a replacement given on resume is saved into the flow. The first result on a site names its flows, and after six steps the agent is offered once to save them. A Flows view in the panel records, lists, runs and continues flows.
 - **A built-in assistant** in a new Chat view, for use without a coding agent: a Claude API key (official SDK, loaded only when used) or any OpenAI-compatible server such as Ollama. Its calls go through the executor as the session *Assistant*, so Activity, the guard, approvals and Stop apply.
 - **Eco mode**, next to Fast and Demo: results cut to 2,500 characters, no pictures with steps, nothing drawn on the page, no panel animation, low effort for the assistant.
@@ -35,7 +51,16 @@
 
 ### Changed
 
+- **Actions answer as soon as the page is done.** Helm used to watch every page for 200 ms after each action. It now counts what an action sets off (timers, requests, frames, messages to sockets and workers) and returns after 60 ms of quiet when nothing is left, or 120 ms where something could be missing from the count. An action no longer waits for requests the page was making anyway, nor longer than 1.2 s for a page that never stops moving.
+- **Pages open without waiting for their pictures.** A page counts as loaded when its scripts and styles are there, including the parts it imports afterwards. A page that waits for a stalled picture opens in about 0.6 s instead of 2. Screenshots give a fresh page's pictures a moment.
+- **Background tabs draw like visible ones while an agent acts.** Browsers stop animation frames and slow timers in hidden tabs, so sites that change pages without loading one could answer with the new address and the old content. Helm keeps a hidden page's frames and short timers running for a few seconds after an action, and waits for the script of the view a click opened. A page that takes over a link gets a moment to begin going there.
+- **Labels find the control you mean.** `label: "Issues"` picks "Issues 330" over a link that says "report issues here": exact names first, then names with a count, whole words, and parts of words last. When several elements answer equally well the result says so.
+- **A tool list 18% smaller**, so every agent session starts with less to read, and error hints that say what to do: a refusal no longer always says the user declined, and a selector that matches nothing no longer talks about refs.
+- Settings and recent screenshots are written to storage only when they changed.
 - **About three times faster in background tabs.** Helm no longer sleeps on the page's throttled timers: waits in hidden tabs are timed by the extension, and "settled" now means the page has no pending short timer or request rather than a fixed delay. A click in a background tab went from about 0.9 s to about 0.2 s.
+- **Long pages are read much faster.** Controls are found by the browser's selector engine instead of a walk over every element. On a page of 12,000 rows, measured on one machine: a snapshot went from about 930 ms to 60 ms in Firefox and from 340 ms to 65 ms in Brave, `browser_find` from 835 ms to 130 ms and from 415 ms to 125 ms, and a click by label from 1.5 s to 0.35 s and from 0.6 s to 0.33 s.
+- **A stalled file no longer holds up a page.** A page counts as loaded two seconds after its document was parsed, even if an image or tracker never comes. Opening such a page took 20 seconds and every action on it up to 3 more; now about 2 seconds, and actions run at full speed.
+- Back and forward no longer wait about a second for timers that ran long ago, and opening a page now waits for a script-drawn page to fill in.
 - Scrolling an element into view waits for the scroll to finish before acting, so clicks land where the indicator points.
 - MCP instructions, the agent skill and the docs no longer assume OpenCode.
 - **One policy for page access.** Grant, lease, sensitive-site approval, scripts and pictures on a page holding a secret, and deep mode are decided by one pure function (`policy/rules.ts`) at three moments of every call, from capabilities the tools declare. Cookies and watches use it too.
@@ -45,6 +70,30 @@
 
 ### Fixed
 
+- **Flows did the wrong thing.** A step on the third "Delete" was replayed on the first one; steps on buttons without a name or in a frame were lost or failed; long names were never found again; a flow run from the panel on your own tab was always refused; a corrected password step was stored in clear text. Your own recordings doubled clicks on labels and the submit after Enter, and missed rich-text editors, shadow DOM, frames and file fields.
+- Watched background tabs keep their own polling on time. Browsers slow it down to once a minute.
+- A build replaces the extension folder only when it is complete, so a failed one no longer leaves the browser without an extension.
+- Settings, Tabs, Inspect, approvals and the first-run page are translated too; they were English in every language.
+- An extension reload no longer leaves watches listed but deaf, and a redrawn list no longer lets an old ref act on another row's button of the same name.
+- Values given to a flow, and text typed by a call that failed, are masked in Activity.
+- The panel in Arabic showed English text with its punctuation on the wrong side, and settings squeezed their text in narrow panels.
+- A click that starts a download names the file however fast the click was.
+- **Uploads that went nowhere were reported as done.** An upload to a button was treated as a drop the page never saw. It now fails when the page took nothing. Drops in Firefox reached the page without their files.
+- **`browser_download` wait missed files that were already done** and waited a minute for the next one. In Chromium a page's second download never started, because the browser asks about it on a tab nobody looks at.
+- **Files could get past the download rule** when they came from a frame, from a "your download starts in a moment" page, from a converter after an upload, or from a server that took more than ten seconds. They are matched to the agent's action now, for as long as its request or its wait is open.
+- **An agent could take, close or give away another agent's tab**, and in Firefox cancel a download of the user's after waiting for it.
+- **The limit on tabs did not hold** for tabs opened at the same moment, new windows and duplicated tabs.
+- **"Keep open" did not hold** when the agent closed all its tabs. A pinned tab is left to the user, and closing it takes their yes.
+- **A tab taken back from the agent** stayed in its group with the debugger attached.
+- **Stop left a question about a file open**, and a restart of the extension's worker left the file waiting for good.
+- **A name given to a saved file was lost in Chromium** when a folder is set and the address has a space in it or is saved twice at once. A full path as the folder is refused instead of being cut down to a wrong one.
+- **`browser_find` did not look into frames** and said the text was not there.
+- **A new tab could open inside a pop-up window** in Firefox.
+- **Trusted clicks, hovers and drags took 5 seconds or more in a background tab.** Chromium holds mouse moves back while a tab is not on screen, and Helm waited for each one. A click no longer waits, and a hover or drag wakes the tab just for its duration.
+- **A call without a tab went to another agent's tab** when that one was used last. It goes to the agent's own.
+- **An agent could close a tab you opened** without asking. It asks now.
+- **A date in the wrong form was reported as typed** while the browser had emptied the field. It is refused before the field is touched, with the form it takes, and a page that keeps something else than what was typed is reported.
+- **What pages see of typing.** Key events carry `keyCode` and `which`, rich editors in Chromium get `beforeinput` (and may cancel it), and focus and scroll events reach pages in background tabs, so lists that draw on scroll and menus that open on focus work there.
 - **Flows in the panel.** A run waiting at a hand-off showed the step after it, and select steps read `Choose ["pro"]`; the card now names the hand-off and steps read `Choose "pro"`.
 - **Right to left.** Durations and the bridge latency read "1 ms", not "ms 1", and English page titles in the tab strip are cut at their end. The Arabic panel says "علامة التبويب" for a tab, as the browser does.
 - **Agent names.** A tab claimed by an agent was listed under the generic "Agent" until its next call; a click that left the page was summed up as "Clicked element".

@@ -5,6 +5,7 @@
 //   npm run setup -- --client <id>      add Helm to one client (see --list)
 //   npm run setup -- --client auto      add Helm to every client found on this machine
 //   npm run setup -- --client print     print the entry to paste anywhere else
+//   npm run setup -- --firefox          the same, for Helm in Firefox (the bridge accepts it only when told to)
 //   other flags: --dry-run  --remove  --port 8788  --config /path/to/config  --quiet  --list
 //
 // JSON configs are edited with jsonc-parser (comments and formatting kept), checked so nothing but
@@ -19,7 +20,6 @@ import { applyEdits, modify, parse, printParseErrorCode } from "jsonc-parser";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const bridgeEntry = join(root, "packages/bridge/dist/index.js");
-const extDir = join(root, "packages/extension/dist");
 const argv = process.argv.slice(2);
 /** @param {string} n */
 const flag = (n) => argv.includes(n);
@@ -36,7 +36,13 @@ const port = Number(opt("--port") ?? process.env.HELM_PORT ?? 8777);
 if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`bad port ${opt("--port")}`);
 /** Helm calls can take up to this long (approvals, waits, watches); clients that allow it get a longer request timeout. */
 const TIMEOUT_MS = 180_000;
-const env = port !== 8777 ? { HELM_PORT: String(port) } : undefined;
+/** Firefox gives extensions a random origin, so the bridge accepts it only when told to (see SECURITY.md). */
+const FIREFOX = flag("--firefox");
+/** @type {Record<string, string> | undefined} */
+const env =
+  port !== 8777 || FIREFOX
+    ? { ...(port !== 8777 ? { HELM_PORT: String(port) } : {}), ...(FIREFOX ? { HELM_FIREFOX: "1" } : {}) }
+    : undefined;
 
 /**
  * @param {string} msg
@@ -203,12 +209,22 @@ function has(cmd) {
   return spawnSync(win ? "where" : "which", [cmd], { stdio: "ignore" }).status === 0;
 }
 
+/** The bridge's environment as NAME=value. */
+function envPairs() {
+  return Object.entries(env ?? {}).map(([k, v]) => `${k}=${v}`);
+}
+
 /** @param {string} agent */
 function next(agent) {
+  const load = FIREFOX
+    ? `  1. Load the extension: open about:debugging#/runtime/this-firefox, click "Load Temporary Add-on" and pick
+     ${join(root, "packages/extension/dist-firefox/manifest.json")}
+     Firefox forgets a temporary add-on when it closes; docs/FIREFOX.md shows how to keep it.`
+    : `  1. Load the extension once: open brave://extensions (or chrome://extensions), turn on Developer mode,
+     click "Load unpacked" and pick ${join(root, "packages/extension/dist")}`;
   return `
 Next:
-  1. Load the extension once: open brave://extensions (or chrome://extensions), turn on Developer mode,
-     click "Load unpacked" and pick ${extDir}
+${load}
   2. Restart ${agent}. It starts the Helm bridge on 127.0.0.1:${port}; the Helm panel shows "Live".
   3. Ask your agent: "Open example.com with Helm and tell me what's there."`;
 }
@@ -220,7 +236,7 @@ function printEntry(c) {
     [
       "",
       c.note ?? "Paste the helm entry into your client's MCP servers. The shape above (command, args, env) is what most clients read.",
-      `Command: node ${bridgeEntry}${env ? `  (environment: HELM_PORT=${port})` : ""}`,
+      `Command: node ${bridgeEntry}${env ? `  (environment: ${envPairs().join(" ")})` : ""}`,
       "Helm calls can take up to 180 s (approvals, waits): raise the client's MCP request timeout if it is shorter.",
     ].join("\n"),
   );
@@ -229,7 +245,7 @@ function printEntry(c) {
 function claudeCode() {
   const args = REMOVE
     ? ["mcp", "remove", "--scope", "user", "helm"]
-    : ["mcp", "add", "--scope", "user", "helm", ...(env ? ["-e", `HELM_PORT=${port}`] : []), "--", "node", bridgeEntry];
+    : ["mcp", "add", "--scope", "user", "helm", ...envPairs().flatMap((p) => ["-e", p]), "--", "node", bridgeEntry];
   console.log(`${DRY ? "Would run" : "Running"}: claude ${args.join(" ")}`);
   if (DRY) return;
   // adding twice is an error in the CLI: drop an earlier entry first, so setup can be re-run
@@ -368,7 +384,13 @@ function codex(c) {
         `command = "node"`,
         `args = [${q(bridgeEntry)}]`,
         `tool_timeout_sec = ${TIMEOUT_MS / 1000}`,
-        ...(env ? [`env = { HELM_PORT = ${q(String(port))} }`] : []),
+        ...(env
+          ? [
+              `env = { ${Object.entries(env)
+                .map(([k, v]) => `${k} = ${q(v)}`)
+                .join(", ")} }`,
+            ]
+          : []),
         "",
       ].join("\n");
   // the helm table and its sub-tables run until the next table that is not one of them

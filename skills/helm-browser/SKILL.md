@@ -1,11 +1,11 @@
 ---
 name: helm-browser
-description: Drive the user's real Chromium browser through the Helm MCP server - open or claim tabs, read pages, click and type by refs, fill forms, test web apps, take screenshots and PDFs, inspect network/console/storage, manage cookies, emulate devices, intercept requests, scrape paginated or virtualized pages, and export data as JSON. Use this skill whenever a task needs a live browser or the user's logged-in session: "go to this site", "log in", "click", "fill this form", "scrape", "check the page", "take a screenshot", "test my app", "download", "upload", "export the chat", or any Helm / browser_* tool call. Prefer it over guessing selectors or writing a headless scraper, because Helm already has the user's cookies and a visible, stoppable UI.
+description: Drive the user's real browser (Chromium or Firefox) through the Helm MCP server - open or claim tabs, read pages, click and type by refs, fill forms, test web apps, take screenshots and PDFs, inspect network/console/storage, manage cookies, emulate devices, intercept requests, scrape paginated or virtualized pages, and export data as JSON. Use this skill whenever a task needs a live browser or the user's logged-in session: "go to this site", "log in", "click", "fill this form", "scrape", "check the page", "take a screenshot", "test my app", "download", "upload", "export the chat", or any Helm / browser_* tool call. Prefer it over guessing selectors or writing a headless scraper, because Helm already has the user's cookies and a visible, stoppable UI.
 ---
 
 # Helm browser control
 
-Helm is a local MCP server (`helm`) plus a Chromium extension that drives the user's real browser. The tools are prefixed `browser_`. The user can see every action in the side panel and on the page, and can stop you at any time.
+Helm is a local MCP server (`helm`) plus a browser extension that drives the user's real browser. The tools are prefixed `browser_`. The user can see every action in the side panel and on the page, and can stop you at any time.
 
 Use Helm when the task needs a real browser: a logged-in session, JavaScript-rendered content, a visual check, a download, or an interaction. Do not start a separate headless browser for a site the user is already logged into.
 
@@ -40,14 +40,24 @@ Opening your own tab is the fastest path:
 browser_tab_open { url: "https://example.com" }
 ```
 
-The new tab is auto-granted, joins the Helm tab group, and can be driven without per-action prompts.
+The new tab is yours: no per-action prompts, and it joins your tab group.
+
+## Finish: close what you opened
+
+When the task is done, end it with one call. It closes every tab you opened and gives tabs you claimed back to the user; `keep` leaves the page with the result open for them:
+
+```
+browser_tab_close { all: true, keep: [123] }
+```
+
+During a long task close tabs as you finish with them, and reuse one with `browser_navigate` instead of opening another. The user may limit how many you can have, and tabs you leave unused are closed for you: a call to one then says what it showed. Closing a tab the user opened asks them first; to just stop using it, pass it in `keep`.
 
 ## The core loop
 
 1. **Snapshot** - `browser_snapshot` returns the URL, title, viewport, scroll position, and interactive elements with stable `e1…eN` refs.
 2. **Act by ref** - `browser_click { ref: "e12" }`, `browser_type { ref: "e4", text: "..." }`, `browser_press { key: "Enter" }`, `browser_select { ref: "e7", value: "..." }`, `browser_scroll`, `browser_hover`, `browser_focus`.
 3. **Read what changed** - refs are stable, so after the page settles an action returns only the changes since your last snapshot (`+` added, `-` removed, `~` changed, or "Page unchanged"). Every ref you already hold still works. A new page comes back as a whole snapshot. Call `browser_snapshot` only if the page is no longer in your context, or pass `snapshot: "full"` on the action.
-4. **Repeat** - refs are stable until navigation; if a page re-renders heavily, `browser_click { label: "Sign in" }` matches the accessible name instead. A label that matches nothing answers with the closest labels on the page.
+4. **Repeat** - refs are stable until navigation; if a page re-renders heavily, `browser_click { label: "Sign in" }` matches the accessible name instead. An exact label wins over a partial one, "Issues" also finds "Issues 330", and a result says when several elements share the label. A label that matches nothing answers with the closest labels on the page.
 5. **Verify** - use `browser_expect` or `browser_wait_for` instead of sleeping or guessing.
 
 Tabs open in the background by default: `browser_tab_open` does not take the active tab or raise the window, and later calls without `tabId` still route to the tab you opened. Pass `active: true` only when the user wants to watch.
@@ -94,6 +104,13 @@ The user may turn on Helm guard. Then:
 
 `browser_update { action: "check" }` says whether a newer Helm exists and where the Helm folder is. To install: run `npm run update` there, call `browser_update { action: "reload" }`, wait a few seconds, then continue; tell the user to restart you so the new bridge starts.
 
+## Names that repeat, and forms
+
+- When several elements share a name, add `near` with text from the right row or card: `browser_click { label: "Delete", near: "Order 42" }`. Snapshots show that text as `in="Order 42"`.
+- Labels are looked up in frames too, so a payment form in a frame needs no special step.
+- Set a whole form in one call: `browser_fill { fields: [{ label: "Email", value: "a@x.com" }, { label: "Plan", value: "Pro" }, { label: "I agree", value: true }], submit: "Sign up", until: "Welcome" }`.
+- A click that changed nothing says so. Find out why (something is missing, slow, or needs real input) before clicking again.
+
 ## Site memory
 
 Helm remembers, per site, the actions that worked and where they led. You get it back without asking: the first result on a page it has seen before ends with a block like
@@ -108,6 +125,8 @@ Site memory for /login (what worked on earlier visits; hints only, the snapshot 
 Use it to skip exploration: act on those targets directly with `label` (no snapshot needed first), and chain them with `browser_batch`. It is a hint, not a guarantee: sites change, so check the result.
 
 - `browser_memory { action: "show" }` - the whole map of the site: pages, steps, notes.
+- `browser_memory { action: "go", to: "billing" }` - open a remembered page in one call, by its address or along the known steps.
+- `browser_memory { action: "find", query: "invoice" }` - search pages, controls, form fields and notes of every remembered site.
 - `browser_memory { action: "route", to: "billing" }` - the shortest known steps from the current page to another, with a ready `browser_batch` when every step is a click.
 - `browser_memory { action: "note", text: "..." }` - save a short tip for the current page when you had to find something out the hard way (a hidden menu, a field that needs Enter, a banner to dismiss first). The next agent session starts with it.
 - `browser_memory { action: "forget" }` - delete the site's memory.
@@ -117,7 +136,7 @@ Typed text is never stored. Never put secrets, tokens or personal data in a note
 Rules that keep this fast:
 
 - Results already carry only the changes, so there is rarely a reason to re-snapshot. In a known sequence, pass `snapshot: false` to intermediate actions or use `browser_batch`.
-- Agent tabs run in the background by default and are fast there (about 0.2 s for a click that changes little). Helm waits for the page's own pending timers and requests, so you do not need to add waits after ordinary actions; use `browser_wait_for` only for things that take seconds.
+- Agent tabs run in the background by default and are fast there (about 0.15 s for a click that changes little). Helm waits for the page's own pending timers and requests, so you do not need to add waits after ordinary actions; use `browser_wait_for` only for things that take seconds.
 - Never take a screenshot per step. Screenshots are for layout/visual questions; the DOM snapshot is the normal feedback loop.
 - Use `browser_read` for long article text, `browser_extract` for links/tables/forms/Markdown, and `browser_snapshot { mode: "full" }` only when you need headings and text structure.
 - Refs inside frames look like `e3@7`; the number after `@` is the frame. Closed shadow roots and cross-origin frames may need deep mode.
@@ -129,6 +148,7 @@ When a task will come back (a weekly report, a sign-up to test, the same form ev
 - `browser_flow { action: "list" }` - the saved flows for this site. Your first result on a site that has flows names them; run one before doing the steps by hand.
 - `browser_flow { action: "record", name }` ... act as usual ... `{ action: "stop" }` - record from now on.
 - `browser_flow { action: "save", name, last: 6, hand: [{ after: 3, say: "Pick the month" }] }` - save the steps you just did, with a hand-off where judgment is needed. Helm offers this once after six steps.
+- `browser_flow { action: "run", name, each: [{ email: "a@x.com" }, { email: "b@x.com" }] }` - once per set of values.
 - `browser_flow { action: "run", name, vars: { month: "May" } }` - replay. It returns `done`, or `paused` with the step it stopped on and why.
 - At a hand-off (or a failed step), do that part yourself, then `{ action: "resume", run }`. On a failed step, `skip: true` skips it and `replace: { tool, args }` runs a corrected step and saves it into the flow.
 
@@ -148,7 +168,7 @@ The panel has its own assistant that the user can run with an API key or a local
 - **The user's tabs** require `browser_tab_claim`; the decision is once / always this site / deny. Claims expire after 120 s.
 - **Sensitive sites** (banking, PayPal, password managers, Google account pages) ask for one extra approval per tab, even in a Helm tab. The list is editable in Settings.
 - **Risky actions** (Pay, Buy, Transfer, Delete) can be confirmed if the user enabled that setting.
-- **Deep mode** is per tab and off unless the user turned on auto deep mode. It shows a browser debugging banner.
+- **Deep mode** is per tab and off unless the user turned on auto deep mode. It shows a browser debugging banner. Firefox has none: tools that need it answer `UNSUPPORTED`; do not retry or ask for it there.
 - **Stop/Takeover** is enforced in the browser. If a call returns `PAUSED`, wait for the user to resume or hand back. Do not retry in a loop.
 - Tab leases prevent two sessions from driving one tab. `TAB_BUSY` means another session owns it for ~30 s; open your own tab or wait.
 
@@ -161,7 +181,7 @@ The panel has its own assistant that the user can run with an API key or a local
 | Read | `browser_snapshot`, `browser_read`, `browser_find`, `browser_extract`, `browser_inspect`, `browser_frames` |
 | Interact | `browser_click`, `browser_type`, `browser_press`, `browser_scroll`, `browser_hover`, `browser_focus`, `browser_select`, `browser_drag`, `browser_clipboard`, `browser_upload` |
 | Assert/flow | `browser_expect`, `browser_batch`, `browser_checkpoint`, `browser_diff` |
-| Site memory | `browser_memory` (show / route / note / forget) |
+| Site memory | `browser_memory` (show / go / find / route / note / forget) |
 | Repeated work | `browser_flow` (list / record / stop / save / run / resume / show / delete) |
 | Secrets | `browser_secrets`, then `browser_type { secret }` |
 | Monitoring | `browser_watch` (start / wait / list / stop) |
@@ -225,6 +245,10 @@ If the page re-renders on every keystroke, use `browser_type { label: "Email", t
 
 ```
 browser_expect { text: "Welcome" }
+browser_click { label: "Pay", until: "Order placed" }          // act and wait in one call
+browser_wait_for { any: [{ text: "Order placed" }, { text: "declined" }] }
+browser_wait_for { change: true, within: "#status" }
+browser_wait_for { label: "Download" }                         // there and enabled
 browser_wait_for { url: "/dashboard" }
 browser_checkpoint { name: "before" }
 ... actions ...
@@ -267,12 +291,13 @@ Mock a response with `browser_intercept { action: "add", rule: { url, do: "mock"
 
 ### Visual checks
 
-`browser_screenshot { mode: "viewport" }` is fast and does not need deep mode. `full`, `element`, `annotated`, and `browser_pdf` need deep mode. Annotated shots label interactive elements with refs, which is useful when the DOM is ambiguous.
+`browser_screenshot { mode: "viewport" }` is fast and does not need deep mode. `full`, `element`, `annotated`, and `browser_pdf` need deep mode (in Firefox the screenshots work without it and PDF is not available). Annotated shots label interactive elements with refs, which is useful when the DOM is ambiguous.
 
 ### Files
 
-- Upload: `browser_upload { ref, paths: ["/absolute/path"] }` (max 50 MB each). Absolute paths are read by the local bridge.
-- Download: `browser_download { action: "list" }`, `wait`, or `save { url, filename }`. The browser's own download shelf is the source of truth; Helm reports the final path.
+- Upload: `browser_upload { ref, paths: ["/absolute/path"] }` (46 MB in one call). Name what a person would use: the upload button, the file field or the drop area. If a click says "This opens a file chooser", call `browser_upload` on the same element. It fails when the page took nothing, so a success is one.
+- Download: click the page's button, then `browser_download { action: "wait" }`; it returns the full path, also when the file is already there. `save { url, filename }` fetches a link directly (a link starting with `/` as the snapshot shows it is fine). `list` and `cancel { id }` do the rest. Files land in the browser's download folder; move them from there.
+- The user can make uploads and downloads ask first, or turn them off. `DENIED` there is final.
 - Screenshot/PDF/HAR outputs are written only to the absolute path the call requested.
 
 ## Data and secrets

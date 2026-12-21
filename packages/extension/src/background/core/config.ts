@@ -34,6 +34,17 @@ export const ACTION_TIMEOUT_MS = 20_000;
 /** Default wait for a top-level load after an action navigated; navigate/history wait longer. */
 export const LOAD_TIMEOUT_MS = 15_000;
 export const NAV_LOAD_TIMEOUT_MS = 30_000;
+export const OPEN_LOAD_TIMEOUT_MS = 20_000;
+
+/** Tabs Helm closed and files it saved that the panel lists. */
+export const CLOSED_TABS_KEPT = 10;
+export const DOWNLOADS_KEPT = 20;
+/** From this many open tabs on, opening another reminds the agent to close what it is done with. */
+export const TABS_NUDGE = 6;
+/** A download that starts this long after an agent action on its page is still the action's. */
+export const DOWNLOAD_GRACE_MS = 10_000;
+/** browser_download wait returns a file that started up to this long before the call. */
+export const DOWNLOAD_RECENT_MS = 5 * 60_000;
 
 /** Site memory writes are coalesced over this window. */
 export const MEMORY_SAVE_DEBOUNCE_MS = 400;

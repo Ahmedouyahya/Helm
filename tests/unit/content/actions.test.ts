@@ -148,3 +148,61 @@ describe("locate", () => {
     expect(r).toEqual({ x: 0, y: 10, width: 50, height: 20 });
   });
 });
+
+describe("fields with a fixed form", () => {
+  it("refuses a value the browser would drop, before touching the field", async () => {
+    page('<input id="d" type="date" aria-label="Day" value="2026-01-02">');
+    await expect(type({ ref: ref("#d"), text: "21/12/2026", clear: true, submit: false })).rejects.toThrow(/YYYY-MM-DD/);
+    expect(input("#d").value).toBe("2026-01-02");
+  });
+
+  it("sets pickers and sliders whole and tells the page", async () => {
+    page('<input id="c" type="color" aria-label="Tint"><input id="r" type="range" min="0" max="50" aria-label="Volume">');
+    const seen: string[] = [];
+    for (const t of ["input", "change"]) document.body.addEventListener(t, (e) => seen.push(`${(e.target as Element).id}:${e.type}`));
+    await type({ ref: ref("#c"), text: "#FF8800", clear: true, submit: false });
+    expect(input("#c").value).toBe("#ff8800");
+    expect(seen).toEqual(["c:input", "c:change"]);
+    const r = await type({ ref: ref("#r"), text: "70", clear: true, submit: false });
+    expect(r.summary).toContain('now holds "50"');
+    await expect(type({ ref: ref("#c"), text: "orange", clear: true, submit: false })).rejects.toThrow(/#rrggbb/);
+  });
+
+  it("says when the page kept something else than what was typed", async () => {
+    page('<input id="q" aria-label="Code">');
+    input("#q").addEventListener("input", () => {
+      input("#q").value = input("#q").value.replace(/\D/g, "");
+    });
+    expect((await type({ ref: ref("#q"), text: "a1b2", clear: true, submit: false })).summary).toContain('now holds "12"');
+    expect((await type({ ref: ref("#q"), text: "34", clear: true, submit: false })).summary).not.toContain("Note");
+  });
+});
+
+describe("what the page sees", () => {
+  it("gets legacy key codes from the event itself", async () => {
+    page('<input id="q" aria-label="Q">');
+    const seen: string[] = [];
+    for (const t of ["keydown", "keypress"])
+      input("#q").addEventListener(t, (e) => seen.push(`${t} ${(e as KeyboardEvent).keyCode} ${(e as KeyboardEvent).charCode}`));
+    await press({ ref: ref("#q"), key: "a" });
+    expect(seen).toEqual(["keydown 65 0", "keypress 97 97"]);
+  });
+
+  it("gets focus events once, even when the window is not in front", async () => {
+    page('<input id="a" aria-label="A"><input id="b" aria-label="B">');
+    const seen: string[] = [];
+    for (const t of ["focus", "blur"]) document.addEventListener(t, (e) => seen.push(`${(e.target as Element).id}:${t}`), true);
+    const native = HTMLElement.prototype.focus;
+    await click({ ref: ref("#a") });
+    // a window in the background: the element becomes active and no event comes
+    HTMLElement.prototype.focus = function (this: HTMLElement) {
+      const stop = (e: Event) => e.stopImmediatePropagation();
+      for (const t of ["focus", "blur"]) window.addEventListener(t, stop, true);
+      native.call(this);
+      for (const t of ["focus", "blur"]) window.removeEventListener(t, stop, true);
+    };
+    await click({ ref: ref("#b") });
+    HTMLElement.prototype.focus = native;
+    expect(seen).toEqual(["a:focus", "a:blur", "b:focus"]);
+  });
+});

@@ -62,12 +62,14 @@ export function ActivityFeed() {
         onScroll={onScroll}
         className="h-full overflow-y-auto px-3 pb-3"
         role="log"
-        aria-label="Agent activity"
+        aria-label={t("act.label")}
         aria-live="polite"
       >
         <div className="sticky top-0 z-10 -mx-3 mb-1 flex items-center justify-between bg-ink px-3 pb-1.5 pt-2.5">
-          <span className="text-[11px] font-medium text-muted">Activity</span>
-          <span className="text-[11px] tabular-nums text-faint">{activity.length} calls</span>
+          <span className="text-[11px] font-medium text-muted">{t("nav.activity")}</span>
+          <span className="text-[11px] tabular-nums text-faint">
+            {activity.length === 1 ? t("act.one") : t("act.calls", { n: activity.length })}
+          </span>
         </div>
         <ol className="flex flex-col gap-1">
           {list.map((a) => (
@@ -131,7 +133,7 @@ const Row = memo(function Row({ a }: { a: Activity }) {
           {a.status === "running" ? <Spinner className="size-3" /> : <Icon className="size-3.5" />}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[12.5px] leading-snug text-fg" title={a.summary}>
+          <span dir="auto" className="block truncate text-[12.5px] leading-snug text-fg" title={a.summary}>
             {a.summary}
           </span>
           <span className="flex items-center gap-1.5 text-[11px] text-faint">
@@ -139,7 +141,7 @@ const Row = memo(function Row({ a }: { a: Activity }) {
             {a.duration !== undefined && (
               <>
                 <span>·</span>
-                <span className="tabular-nums">{fmtMs(a.duration)}</span>
+                <span className="shrink-0 whitespace-nowrap tabular-nums">{fmtMs(a.duration)}</span>
               </>
             )}
             {a.hasImage && <ImageIcon className="size-3" aria-label="returned an image" />}
@@ -195,8 +197,8 @@ function Details({ a }: { a: Activity }) {
               <button
                 type="button"
                 className="ms-auto text-faint hover:text-fg"
-                aria-label="Copy error"
-                onClick={() => void copy(`${a.error?.code}: ${a.error?.message}\n${a.error?.hint ?? ""}`, "Error copied")}
+                aria-label={t("act.copyError")}
+                onClick={() => void copy(`${a.error?.code}: ${a.error?.message}\n${a.error?.hint ?? ""}`, t("act.errorCopied"))}
               >
                 <Copy className="size-3.5" />
               </button>
@@ -205,10 +207,11 @@ function Details({ a }: { a: Activity }) {
             {a.error.hint && <div className="mt-1 text-[11.5px] text-muted">{a.error.hint}</div>}
           </div>
         )}
-        {args && <Block label="Arguments" text={args} />}
-        {a.result && <Block label="Result" text={a.result} />}
+        {args && <Block label={t("act.args")} text={args} />}
+        {a.result && <Block label={t("act.result")} text={a.result} />}
         <div className="text-[11px] text-faint">
-          {new Date(a.started).toLocaleTimeString()} {a.agent ? `· ${a.agent}` : ""} {a.tabId !== undefined ? `· tab ${a.tabId}` : ""}
+          {new Date(a.started).toLocaleTimeString()} {a.agent ? `· ${a.agent}` : ""}{" "}
+          {a.tabId !== undefined ? `· ${t("act.tab", { n: a.tabId })}` : ""}
         </div>
       </div>
     </motion.div>
@@ -224,7 +227,7 @@ function Block({ label, text }: { label: string; text: string }) {
       </pre>
       <button
         type="button"
-        aria-label={`Copy ${label}`}
+        aria-label={t("common.copy", { x: label })}
         onClick={() => void copy(text)}
         className="absolute right-1.5 top-5 rounded p-1 text-faint opacity-0 transition-opacity hover:text-fg group-hover:opacity-100"
       >

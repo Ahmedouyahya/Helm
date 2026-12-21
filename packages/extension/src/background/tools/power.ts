@@ -1,5 +1,6 @@
 import { formatError, HelmError, shortUrl, toErrorShape, truncate } from "@helm/shared";
 import { asHelmError } from "../core/cancellation.ts";
+import { deepNeeded, deepSupported } from "../core/firefox.ts";
 import { store } from "../core/store.ts";
 import { textToBase64 } from "../services/base64.ts";
 import { cdp, enableDomain, isAttached } from "../services/cdp.ts";
@@ -64,7 +65,7 @@ export const powerTools = {
         case "start":
           await startCapture(tabId);
           return ok(
-            `Recording network for tab ${tabId} (${isAttached(tabId) ? "deep mode: headers, timings, bodies" : "metadata via webRequest; enable deep mode for response bodies"}). Reload or act, then use action "dump".`,
+            `Recording network for tab ${tabId} (${isAttached(tabId) ? "deep mode: headers, timings, bodies" : `metadata via webRequest${deepSupported() ? "; enable deep mode for response bodies" : ""}`}). Reload or act, then use action "dump".`,
             "Started network capture",
           );
         case "stop":
@@ -94,11 +95,7 @@ export const powerTools = {
           list = list.slice(-limit);
           if (a.includeBodies) {
             if (!isAttached(tabId))
-              throw new HelmError(
-                "DEEP_MODE_REQUIRED",
-                "Response bodies need deep mode.",
-                "Call browser_deep_mode {enable:true}, then start capture again.",
-              );
+              throw deepNeeded("Response bodies need deep mode.", "Call browser_deep_mode {enable:true}, then start capture again.");
             await fillBodies(tabId, list);
           }
           if (!list.length) return ok("No matching requests.");

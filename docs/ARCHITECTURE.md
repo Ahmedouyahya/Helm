@@ -103,13 +103,27 @@ background:  index.ts, control.ts, panel-rpc.ts   (composition: wiring and user 
              core/                                (store, documents, config, lifecycle, cancellation, bridge link)
 ```
 
-**Waits are answered by the page, not guessed.** `content/wait.ts` owns timing inside the page: `sleep()` is timed by the worker when the tab is hidden, and `waitIdle()` returns when the DOM is quiet and the page hook (`services/tabs.ts installHooks`, MAIN world) reports no pending short timer or request. Nothing else in the content script should call `setTimeout` to wait.
+**Waits are answered by the page, not guessed.** `content/wait.ts` owns timing inside the page: `sleep()` is timed by the worker when the tab is hidden, and `waitIdle()` returns when the DOM is quiet and the page hook (`services/page-hooks.ts installHooks`, MAIN world) reports no pending short timer or request. How much quiet is enough depends on how much the hook can vouch for: 60 ms when it was there early and saw nothing it cannot count, 120 ms when it came late or after a load, 200 ms otherwise. What only the worker sees, a script imported for a new view, is `codeArrived()` in `services/network.ts`; `settle()` waits for it. Nothing else in the content script should call `setTimeout` to wait.
+
+**Hidden pages are kept running while an agent acts.** Browsers stop frames and slow timers in background tabs. For three seconds after an action (`keepPageLive()`), the page hook asks the worker for a tick when a frame or a timer up to a second long is due, and runs it then. Outside that window the page is as quiet as the browser wants it.
 
 **Presentation never changes behaviour.** `content/overlay.ts` is the only place that knows about fast and demo mode. Actions call `reveal(el)` and `point(el, ...)` and await them; in fast mode both return at once.
+
+**A page is usable before it is complete.** `core/load-state.ts` follows each tab through `webNavigation`: when its document was parsed, whether a navigation is on its way, and why one failed. `waitForLoad()` returns when the browser says the page is complete or two seconds after the parse, whichever is first. Do not test `tab.status === "loading"` alone: one stalled image keeps it on.
+
+**What a real click may do.** `services/effects.ts` carries out the new tabs and clipboard writes that browsers refuse after a synthetic click. The page hook and `content/effects.ts` report them, and the worker accepts them only inside `withEffects()`, which the executor wraps around every call.
+
+**Tabs and files.** `services/agent-tabs.ts` is the one place that opens, groups, finds, gives back and closes agent tabs; use `own()` for any tab an agent gets, never `meta().owned = true`, or it will not be tidied. `services/downloads.ts` ties each download to the action it follows (`expectDownloads()`; an action stays open while a request it made, or a wait for it, is open), applies the user's rule and keeps the list the panel shows.
+
+**Ask for few elements.** Reading one page element from a content script is cheap in Chromium and dear in Firefox. Content code gets its elements from `controls()` or `withText()` in `content/dom.ts`, which let the selector engine or the text itself do the search; `walk()` is for full snapshots and pages with shadow roots. Avoid `instanceof` in loops for the same reason.
 
 **Results are differences.** `services/page.ts pageAfter()` compares against the last whole snapshot the agent received (`shared/snapshot.ts changesOrSnapshot`). Tools return its text; they do not format snapshots themselves.
 
 **Site memory sits beside the pipeline, not in it.** `shared/sitemap.ts` is the pure graph (keys, limits, routes, formatting). `services/memory.ts` persists it and decides when to record (`act()` in `tools/common.ts` after a successful click, type, select or key press) and when to recall (`withMemory()` in the executor, once per page per tab). A tool never reads memory to decide what to do.
+
+**Waits run in the page.** `content/await.ts` holds one MutationObserver per wait and checks every condition at once (`until`, `any`, `change`, `label`); `background/services/await.ts` asks each frame and starts again after a navigation. Its timers run on the worker's clock (`content/wait.ts sleep`), because browsers slow the timers of hidden tabs.
+
+**A reload of the extension must not lose the agent's work.** Browsers empty session storage then. `core/carry.ts` writes what is needed to local storage just before and removes it on start; whatever reads session storage waits for `sessionReady` first. Open pages still hold the listeners of the old copy, so watches and recordings are started again there (`background/index.ts`, boot). New per-session state belongs in the list in `carry.ts`, unless it holds page text or values.
 
 **No magic numbers.** Cross-package limits are in `packages/shared/src/constants.ts`; extension tuning knobs, each with a comment on what it trades off, in `background/core/config.ts`.
 
@@ -151,6 +165,8 @@ Add a fact to `Facts` in `policy/rules.ts` if it needs one, gather it in `policy
 | shared, bridge | plain unit tests; the hub runs real WebSockets on random ports | `tests/unit/shared`, `tests/unit/bridge` |
 | background | real modules against an in-memory `chrome` fake | `tests/unit/background`, `tests/support/chrome-fake.ts` |
 | content, panel | jsdom with a small layout shim; the panel hook renders with React | `tests/unit/content`, `tests/unit/panel`, `tests/support/jsdom.ts` |
-| everything together | a real Chromium with the unpacked E2E build, a fixture server and an MCP client | `scripts/e2e.mjs`, `tests/fixtures` |
+| everything together | a real Chromium or Firefox with the unpacked E2E build, a fixture server and an MCP client | `scripts/e2e.mjs`, `scripts/lib-firefox.mjs`, `tests/fixtures` |
+
+**Two browser families, one bundle.** `build.mjs` writes `dist` (Chromium) and `dist-firefox` with the same scripts and different manifests. Code asks for a feature through `core/firefox.ts` (`deepSupported()`, `captureTab()`), not for a browser name. The one thing that has no feature to ask for, how Firefox reports a page that went away, is in `services/page.ts`.
 
 The E2E build (`HELM_E2E=1`, `packages/extension/dist-e2e`) is the only one that exposes the `__helm` test hook, and it connects only to the port the harness sets, so tests never touch a developer's real bridge.

@@ -10,6 +10,8 @@
  * This module owns its state and its storage (session storage, so it survives a worker restart).
  */
 
+import { sessionReady } from "./carry.ts";
+
 interface Doc {
   id: string;
   /** address without its #fragment */
@@ -37,8 +39,8 @@ const tabs = new Map<number, TabDocs>();
 const inherit = new Map<number, string[]>();
 let seq = 0;
 
-export const documentsReady: Promise<void> = chrome.storage.session
-  .get(KEY)
+export const documentsReady: Promise<void> = sessionReady
+  .then(() => chrome.storage.session.get(KEY))
   .then((r) => {
     const saved = (r as Record<string, [number, TabDocs][] | undefined>)[KEY] ?? [];
     for (const [id, t] of saved) tabs.set(id, t);

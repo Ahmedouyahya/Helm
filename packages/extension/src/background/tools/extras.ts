@@ -1,12 +1,16 @@
 import { HelmError, WATCH_WAIT_MAX_S } from "@helm/shared";
-import { store } from "../core/store.ts";
+import { raceSignal, sleep } from "../core/cancellation.ts";
+import { originOf, store } from "../core/store.ts";
+import { currentTab } from "../services/agent-tabs.ts";
 import {
   deleteFlow,
   flowsReady,
   listFlows,
+  lostSteps,
   pausedRun,
   type RunCtx,
   resumeFlow,
+  runEach,
   runFlow,
   saveLast,
   showFlow,
@@ -15,7 +19,7 @@ import {
 } from "../services/flows.ts";
 import { checkText } from "../services/guard.ts";
 import { listSecrets } from "../services/secrets.ts";
-import { checkUpdate, reloadSoon, updateText } from "../services/update.ts";
+import { checkUpdate, installUpdate, reloadSoon, updateText } from "../services/update.ts";
 import { listWatches, startWatch, stopWatches, waitForWatch } from "../services/watch.ts";
 import { ok } from "./common.ts";
 import { byAction, type ToolSpecs } from "./types.ts";
@@ -23,6 +27,9 @@ import { byAction, type ToolSpecs } from "./types.ts";
 const WATCH_WAIT_DEFAULT_S = 60;
 
 /** Secrets, long-running watches and Helm's own updates. */
+/** An install that takes longer goes on by itself; the agent is told to look again. */
+const INSTALL_WAIT_MS = 160_000;
+
 export const extraTools = {
   browser_secrets: {
     describe: () => ({ doing: "Listing saved secrets", done: "Listed saved secrets" }),
@@ -71,14 +78,28 @@ export const extraTools = {
     describe: (a) =>
       byAction(a.action, {
         check: ["Checking for a newer Helm", "Checked for a newer Helm"],
+        install: ["Updating Helm", "Updated Helm"],
         reload: ["Reloading the Helm extension", "Reloaded the Helm extension"],
       }),
     scope: "none",
-    async run(a) {
+    async run(a, ctx) {
       if (a.action === "check") return ok(updateText(await checkUpdate()));
+      if (a.action === "install") {
+        const work = installUpdate();
+        const r = await raceSignal(Promise.race([work, sleep(INSTALL_WAIT_MS).then(() => null)]), ctx.signal);
+        if (!r) {
+          void work.catch(() => {});
+          return ok('The update is still being built. Call browser_update {action:"check"} in a minute.');
+        }
+        if (!r.ready) return ok(r.text);
+        reloadSoon();
+        return ok(
+          `${r.text}\nThe extension reloads now; the connection comes back by itself in a few seconds. This session's bridge is still the old one: it works, and the new one starts with the next agent session.`,
+        );
+      }
       reloadSoon();
       return ok(
-        "Reloading the extension now. The connection drops for a few seconds and comes back by itself; then call browser_tabs to carry on. Tabs that were open keep working after their next navigation or a reload. Watches end with the reload: start them again if you were monitoring.",
+        "Reloading the extension now. The connection drops for a few seconds and comes back by itself; then call browser_tabs to carry on. Your tabs, watches and saved flows are kept.",
       );
     },
   },
@@ -95,6 +116,13 @@ export const extraTools = {
         show: [`Reading flow "${a.name ?? ""}"`, `Read flow "${a.name ?? ""}"`],
         delete: [`Deleting flow "${a.name ?? ""}"`, `Deleted flow "${a.name ?? ""}"`],
       }),
+    // values may be passwords: Activity shows which were given, not what they are
+    redact: (a) => ({
+      ...a,
+      ...(a.vars ? { vars: hideValues(a.vars) } : {}),
+      ...(a.each ? { each: a.each.map(hideValues) } : {}),
+      ...(a.replace && "text" in a.replace.args ? { replace: { ...a.replace, args: { ...a.replace.args, text: "•••" } } } : {}),
+    }),
     scope: (a) => (["run", "resume", "record", "save"].includes(a.action) ? "tab" : "none"),
     tabOf: (a) => {
       if (a.action !== "resume") return undefined;
@@ -119,7 +147,10 @@ export const extraTools = {
       };
       switch (a.action) {
         case "list": {
-          const all = listFlows();
+          // the flows of the page the agent is on come first
+          const tab = currentTab(ctx);
+          const here = tab === undefined ? null : originOf((await chrome.tabs.get(tab).catch(() => null))?.url);
+          const all = [...listFlows()].sort((x, y) => Number(y.site === here) - Number(x.site === here));
           if (!all.length)
             return ok(
               'No saved flows yet. Record one with browser_flow {action:"record", name}, or save steps you just did with browser_flow {action:"save", name, last}.',
@@ -146,11 +177,12 @@ export const extraTools = {
           );
         }
         case "stop": {
+          const lost = lostSteps(owner);
           const f = await stopRecording(owner, a.name, a.description);
           return ok(
             f
-              ? `Saved "${f.name}": ${f.steps.length} steps.${f.vars.length ? ` It needs vars ${f.vars.join(", ")} to run.` : ""}`
-              : "Nothing was recorded.",
+              ? `Saved "${f.name}": ${f.steps.length} steps.${f.vars.length ? ` It needs vars ${f.vars.join(", ")} to run.` : ""}${lost}`
+              : `Nothing was recorded.${lost}`,
           );
         }
         case "save": {
@@ -159,8 +191,11 @@ export const extraTools = {
           return ok(`Saved "${f.name}" (${f.steps.length} steps):\n${showFlow(f.name).split("\n").slice(2).join("\n")}`);
         }
         case "run": {
-          const r = await runFlow(a.name ?? "", rc, a.vars ?? {});
-          return ok(r.text);
+          if (a.each) {
+            const sets = a.each.map((e) => ({ ...a.vars, ...e }));
+            return ok((await runEach(a.name ?? "", rc, { sets, done: 0, total: sets.length })).text);
+          }
+          return ok((await runFlow(a.name ?? "", rc, a.vars ?? {})).text);
         }
         case "resume": {
           const p = pausedRun(a.run);
@@ -197,3 +232,5 @@ export const extraTools = {
     },
   },
 } satisfies ToolSpecs;
+
+const hideValues = (v: Record<string, string>) => Object.fromEntries(Object.keys(v).map((k) => [k, "•••"]));

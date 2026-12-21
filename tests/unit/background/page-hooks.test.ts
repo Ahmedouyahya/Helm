@@ -11,7 +11,7 @@ window.fetch = vi.fn(
       settleFetch = r;
     }),
 ) as unknown as typeof fetch;
-const { installHooks } = await import("../../../packages/extension/src/background/services/tabs.ts");
+const { installHooks } = await import("../../../packages/extension/src/background/services/page-hooks.ts");
 
 describe("page dialog hook", () => {
   it("answers dialogs per policy only while the agent is acting", () => {
@@ -46,6 +46,7 @@ describe("pending work hook", () => {
     const on = (e: Event) => {
       n = String((e as CustomEvent).detail)
         .split(" ")
+        .slice(0, 2)
         .reduce((a, b) => a + Number(b), 0);
     };
     document.addEventListener("__helm_busy", on);
@@ -54,6 +55,61 @@ describe("pending work hook", () => {
     return n;
   };
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("runs a hidden page's frames and timers on Helm's ticks while an agent acts, once each and in order", async () => {
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const asks: number[] = [];
+    const onAsk = (e: Event) => asks.push(Number((e as CustomEvent).detail));
+    const tick = () => document.dispatchEvent(new CustomEvent("__helm_tick"));
+    document.addEventListener("__helm_tick?", onAsk);
+    const ran: string[] = [];
+    try {
+      setTimeout(() => ran.push("before"), 30);
+      expect(asks).toEqual([]); // nobody acts on the page: it is left to the browser
+      document.dispatchEvent(new CustomEvent("__helm_live"));
+      expect(asks.length).toBe(1);
+      setTimeout(() => ran.push("late"), 60);
+      const cancelled = setTimeout(() => ran.push("cancelled"), 20);
+      const frame = requestAnimationFrame(() => ran.push("cancelled frame"));
+      cancelAnimationFrame(frame);
+      const end = Date.now() + 70;
+      while (Date.now() < end); // no timer of the browser's own can fire in between
+      clearTimeout(cancelled);
+      tick();
+      expect(ran).toEqual(["before", "late"]);
+      await wait(40);
+      expect(ran).toEqual(["before", "late"]);
+      hidden.mockReturnValue(false);
+      tick();
+      setTimeout(() => ran.push("shown"), 5);
+      await wait(20);
+      expect(ran.at(-1)).toBe("shown");
+    } finally {
+      document.removeEventListener("__helm_tick?", onAsk);
+      hidden.mockRestore();
+    }
+  });
+
+  it("tells an action only about work that started since it did", async () => {
+    const own = () => {
+      let detail = "";
+      const on = (e: Event) => {
+        detail = String((e as CustomEvent).detail);
+      };
+      document.addEventListener("__helm_busy", on);
+      document.dispatchEvent(new CustomEvent("__helm_busy?", { detail: "own" }));
+      document.removeEventListener("__helm_busy", on);
+      return Number(detail.split(" ")[0]);
+    };
+    const before = setTimeout(() => {}, 300);
+    await wait(5);
+    document.dispatchEvent(new CustomEvent("__helm_agent", { detail: Date.now() }));
+    expect([busy(), own()]).toEqual([1, 0]);
+    const after = setTimeout(() => {}, 300);
+    expect([busy(), own()]).toEqual([2, 1]);
+    clearTimeout(before);
+    clearTimeout(after);
+  });
 
   it("counts short one-shot timers until they fire or are cleared", async () => {
     expect(busy()).toBe(0);
@@ -103,5 +159,34 @@ describe("pending work hook", () => {
     settleFetch(null);
     await wait(0);
     expect(busy()).toBe(0);
+  });
+});
+
+describe("pop-ups and copies during an agent action", () => {
+  const heard: string[] = [];
+  document.addEventListener("__helm_open", (e) => heard.push(`open ${(e as CustomEvent).detail}`));
+  const act = (ago = 0) => document.dispatchEvent(new CustomEvent("__helm_agent", { detail: Date.now() - ago }));
+
+  it("passes on a window the browser refused, only while the agent acts", () => {
+    act(60_000);
+    window.open("/later");
+    expect(heard).toEqual([]);
+    act();
+    expect(window.open("/report")).toBeFalsy();
+    window.open("javascript:1");
+    expect(heard).toEqual([`open ${new URL("/report", location.href).href}`, "open "]);
+  });
+
+  it("passes on a link clicked without being on the page, but not a download", () => {
+    heard.length = 0;
+    act();
+    const a = document.createElement("a");
+    a.href = "https://x.test/doc";
+    a.target = "_blank";
+    a.click();
+    expect(heard).toEqual(["open https://x.test/doc"]);
+    a.download = "doc";
+    a.click();
+    expect(heard).toHaveLength(1);
   });
 });

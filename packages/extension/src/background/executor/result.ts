@@ -1,4 +1,5 @@
 import type { SessionInfo, ToolFile, ToolName } from "@helm/shared";
+import { deepSupported } from "../core/firefox.ts";
 import { store } from "../core/store.ts";
 import { allowed } from "../policy/enforce.ts";
 import { base64ToBytes, bytesToBase64 } from "../services/base64.ts";
@@ -28,6 +29,8 @@ export interface ResultInput {
   args: Record<string, unknown>;
   tabId: number;
   url: string | undefined;
+  /** the page the call started on */
+  from?: string;
   session?: SessionInfo;
   /** activity id of the batch this call is a step of */
   parent?: string;
@@ -48,6 +51,7 @@ export const LOOK_AFTER: ReadonlySet<string> = new Set([
   "browser_history",
   "browser_click",
   "browser_type",
+  "browser_fill",
   "browser_press",
   "browser_select",
   "browser_scroll",
@@ -81,12 +85,21 @@ const flowNotes: Stage = (text, r, c) => {
   const tip = observe(c.tool, c.args, r.safeArgs, {
     tabId: c.tabId,
     url: c.url,
+    from: c.from,
     owner: c.session?.id ?? "agent",
     parent: c.parent,
     target: takeActedOn(c.activityId),
   });
   const hint = top(c) ? flowHint(c.tabId, c.url) : "";
   return [text, hint, tip].filter(Boolean).join("\n\n");
+};
+
+/** A click that changed nothing is where agents get stuck: say what usually lies behind it. */
+const stuck: Stage = (text, _r, c) => {
+  if (c.tool !== "browser_click" || c.parent !== undefined || !/\nPage unchanged: /.test(text)) return text;
+  if (/Opened in a new tab|to the clipboard|file chooser|dialog|[Dd]ownload|\nThen /.test(text)) return text;
+  const real = deepSupported() ? ", or the page only takes real input (trusted:true)" : "";
+  return `${text}\nIf something should have happened: it may come later (browser_wait_for), another field may be missing${real}. Do not just click again.`;
 };
 
 /** What Helm guard said before the call ran goes first. */
@@ -98,7 +111,7 @@ const ecoCut: Stage = (text, _r, c) => {
   return `${text.slice(0, ECO_RESULT_CHARS)}\n… (eco mode: ${text.length - ECO_RESULT_CHARS} more characters; browser_snapshot or browser_read for the rest)`;
 };
 
-export const ADD: readonly Stage[] = [resumeNote, memory, guardMarks, flowNotes, guardNote];
+export const ADD: readonly Stage[] = [resumeNote, stuck, memory, guardMarks, flowNotes, guardNote];
 export const SHAPE: readonly Stage[] = [ecoCut];
 
 export async function finishResult(r: HandlerResult, c: ResultInput): Promise<HandlerResult> {

@@ -1,5 +1,6 @@
 import { type HelmError, shortUrl, type ToolDef } from "@helm/shared";
 import type { Settings } from "../../common/types.ts";
+import { NO_DEEP, NO_DEEP_HINT } from "../core/firefox.ts";
 
 /**
  * Every rule about whether a call may touch a page, in one place and as one pure function.
@@ -48,6 +49,8 @@ export interface Facts {
   /** agent code ran in this tab since it opened: it may have left a listener or a hook behind */
   scripted: boolean;
   vision: Settings["vision"];
+  /** the browser has a debugger API at all (Firefox does not) */
+  deepSupported: boolean;
   deepAttached: boolean;
   deepAllowed: boolean;
 }
@@ -116,6 +119,7 @@ export function decide(f: Facts): Verdict {
   }
 
   if (f.deep === "required" && !f.deepAttached) {
+    if (!f.deepSupported) return { kind: "deny", code: "UNSUPPORTED", message: `This needs deep mode. ${NO_DEEP}`, hint: NO_DEEP_HINT };
     if (!f.deepAllowed)
       return {
         kind: "deny",

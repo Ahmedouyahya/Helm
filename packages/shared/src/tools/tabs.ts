@@ -8,7 +8,7 @@ export const tabsTools = [
     name: "browser_tabs",
     title: "List tabs",
     description:
-      "List open tabs with id, title, url and Helm state (owned = opened by Helm, granted = you may act on it, deep = deep mode on). Start here when you need a tab id.",
+      "List open tabs with id, title, url and Helm state (owned = opened by Helm, granted = you may act on it, yours = you used it last, deep = deep mode on). Start here when you need a tab id.",
     schema: z.object({ all: z.boolean().optional().describe("Include tabs from all windows (default true).") }),
     readOnly: true,
   }),
@@ -16,7 +16,7 @@ export const tabsTools = [
     name: "browser_tab_open",
     title: "Open tab",
     description:
-      "Open a new tab that Helm owns (joins the 'Helm' tab group, no approval needed) and return its snapshot. Use this to start any task.",
+      "Open a new tab of your own (no approval needed) and return its snapshot. Use this to start any task. Your tabs are grouped together; reuse one with browser_navigate when you no longer need its page, and close them when you are done.",
     schema: z.object({
       url: z.string().optional().describe("URL to open (default about:blank). Scheme optional: 'example.com' works."),
       active: z
@@ -47,8 +47,18 @@ export const tabsTools = [
   tool({
     name: "browser_tab_close",
     title: "Close tab",
-    description: "Close a tab. Only tabs Helm owns or was granted can be closed.",
-    schema: z.object({ tabId: z.number().int() }),
+    description:
+      "Close tabs you no longer need. tabId closes one; all:true closes every tab you opened and gives tabs you claimed back to the user (do this when the task is done). keep lists tabs to leave open for the user instead, such as the page with the result: they become the user's. Closing a tab the user opened asks them first.",
+    schema: z
+      .object({
+        tabId: z.number().int().optional().describe("The tab to close."),
+        all: z.boolean().optional().describe("Every tab of yours, except those in keep."),
+        keep: z.array(z.number().int()).max(50).optional().describe("Tabs to leave open and hand to the user."),
+      })
+      .refine((v) => v.tabId !== undefined || v.all || Boolean(v.keep?.length), { message: "Give tabId, all or keep" })
+      .refine((v) => !(v.tabId !== undefined && v.all), { message: "Give tabId or all, not both" }),
+    // may wait for the user's yes
+    timeoutMs: APPROVAL_TIMEOUT_MS + TOOL_TIMEOUT_SLACK_MS,
   }),
   tool({
     name: "browser_tab_update",

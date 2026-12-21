@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One command from a fresh clone to a working Helm: install, build, add Helm to the agents found
 // on this machine, open the browser's extensions page, and wait until the extension connects.
-// Usage: npm run quickstart [-- --client auto|opencode|claude-code|cursor|...|print] [-- --browser brave] [-- --port 8788]
+// Usage: npm run quickstart [-- --client auto|opencode|claude-code|cursor|...|print] [-- --browser brave|chrome|chromium|edge|vivaldi|firefox] [-- --port 8788]
 //                           [-- --no-open] [-- --no-wait] [-- --wait-seconds 180] [-- --no-build] [-- --dry-run]
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -9,7 +9,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const extDir = join(root, "packages/extension/dist");
 const bridgeEntry = join(root, "packages/bridge/dist/index.js");
 const argv = process.argv.slice(2);
 /** @param {string} n */
@@ -66,12 +65,17 @@ if (!flag("--no-build") && !DRY) {
 
 // ───────── 2. add Helm to the agents on this machine ─────────
 
+const browser = findBrowser();
+const firefox = browser?.key === "firefox";
+const extDir = join(root, firefox ? "packages/extension/dist-firefox" : "packages/extension/dist");
+
 step("Adding Helm to the agents on this machine");
 {
   // setup.mjs knows every supported client (OpenCode, Claude Code, Claude Desktop, Cursor, Windsurf,
   // VS Code, Gemini CLI, Zed, Cline, Codex); "auto" sets up each one it finds, or prints the entry
   const args = [join(root, "scripts/setup.mjs"), "--client", opt("--client") ?? "auto", "--quiet", "--port", String(port)];
   if (DRY) args.push("--dry-run");
+  if (firefox) args.push("--firefox");
   const config = opt("--config");
   if (config) args.push("--config", config);
   const r = spawnSync(process.execPath, args, { stdio: "inherit" });
@@ -80,17 +84,25 @@ step("Adding Helm to the agents on this machine");
 
 // ───────── 3. the browser ─────────
 
-const BROWSERS = [
-  { key: "brave", name: "Brave", bins: ["brave-browser", "brave"], app: "Brave Browser", url: "brave://extensions" },
-  { key: "chrome", name: "Chrome", bins: ["google-chrome", "google-chrome-stable"], app: "Google Chrome", url: "chrome://extensions" },
-  { key: "chromium", name: "Chromium", bins: ["chromium", "chromium-browser"], app: "Chromium", url: "chrome://extensions" },
-  { key: "edge", name: "Edge", bins: ["microsoft-edge", "microsoft-edge-stable"], app: "Microsoft Edge", url: "edge://extensions" },
-  { key: "vivaldi", name: "Vivaldi", bins: ["vivaldi", "vivaldi-stable"], app: "Vivaldi", url: "vivaldi://extensions" },
-];
-
+/** The browser to use: the one asked for (even when it is not found and has to be opened by hand), else the first one installed. */
 function findBrowser() {
+  const browsers = [
+    { key: "brave", name: "Brave", bins: ["brave-browser", "brave"], app: "Brave Browser", url: "brave://extensions" },
+    { key: "chrome", name: "Chrome", bins: ["google-chrome", "google-chrome-stable"], app: "Google Chrome", url: "chrome://extensions" },
+    { key: "chromium", name: "Chromium", bins: ["chromium", "chromium-browser"], app: "Chromium", url: "chrome://extensions" },
+    { key: "edge", name: "Edge", bins: ["microsoft-edge", "microsoft-edge-stable"], app: "Microsoft Edge", url: "edge://extensions" },
+    { key: "vivaldi", name: "Vivaldi", bins: ["vivaldi", "vivaldi-stable"], app: "Vivaldi", url: "vivaldi://extensions" },
+    {
+      key: "firefox",
+      name: "Firefox",
+      bins: ["firefox", "firefox-esr"],
+      app: "Firefox",
+      url: "about:debugging#/runtime/this-firefox",
+    },
+  ];
   const want = opt("--browser")?.toLowerCase();
-  for (const b of BROWSERS) {
+  if (want && !browsers.some((b) => b.key === want)) fail(`unknown browser "${want}". Known: ${browsers.map((b) => b.key).join(", ")}`);
+  for (const b of browsers) {
     if (want && b.key !== want) continue;
     if (mac) {
       if (existsSync(`/Applications/${b.app}.app`)) return { ...b, launch: ["open", "-a", b.app, b.url] };
@@ -98,6 +110,7 @@ function findBrowser() {
       const bin = b.bins.find(has);
       if (bin) return { ...b, launch: [bin, b.url] };
     }
+    if (want) return { ...b, launch: [] };
   }
   return null;
 }
@@ -121,32 +134,52 @@ function toClipboard(text) {
 async function health() {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) });
-    return /** @type {{ extension?: boolean }} */ (await r.json());
+    return /** @type {{ extension?: boolean, browser?: string, firefox?: boolean }} */ (await r.json());
   } catch {
     return null;
   }
 }
 
+/**
+ * Is the browser being set up the one that is connected? Another one may hold the bridge already.
+ * @param {{ extension?: boolean, browser?: string } | null} h
+ */
+const connected = (h) => Boolean(h?.extension) && (h?.browser === "Firefox") === firefox;
+
 step("Add the extension to your browser (one time)");
-const browser = findBrowser();
 const page = browser?.url ?? "chrome://extensions";
-const copied = !DRY && toClipboard(extDir);
-console.log(`  1. On ${page}, turn on "Developer mode" (top right).
-  2. Click "Load unpacked" and choose this folder${copied ? " (its path is on your clipboard)" : ""}:
-       ${extDir}`);
+// Firefox asks for a file in the folder, Chromium for the folder
+const target = firefox ? join(extDir, "manifest.json") : extDir;
+const copied = !DRY && toClipboard(target);
+const onClipboard = copied ? " (its path is on your clipboard)" : "";
+console.log(
+  firefox
+    ? `  1. On ${page}, click "Load Temporary Add-on".
+  2. Choose this file${onClipboard}:
+       ${target}
+  Firefox forgets a temporary add-on when it closes. To keep Helm installed, see docs/FIREFOX.md.`
+    : `  1. On ${page}, turn on "Developer mode" (top right).
+  2. Click "Load unpacked" and choose this folder${onClipboard}:
+       ${target}`,
+);
 
 const already = DRY ? null : await health();
-if (already?.extension) console.log("\n✓ The extension is already loaded and connected.");
+if (connected(already)) console.log("\n✓ The extension is already loaded and connected.");
 else if (!DRY) {
-  if (browser && !flag("--no-open")) {
+  const [cmd, ...args] = browser?.launch ?? [];
+  if (browser && cmd && !flag("--no-open")) {
     console.log(`\n  Opening ${page} in ${browser.name}.`);
-    const [cmd, ...args] = browser.launch;
-    if (cmd)
-      spawn(cmd, args, { detached: true, stdio: "ignore" })
-        .on("error", () => {})
-        .unref();
+    spawn(cmd, args, { detached: true, stdio: "ignore" })
+      .on("error", () => {})
+      .unref();
   }
-  if (!flag("--no-wait") && existsSync(bridgeEntry)) await waitForExtension(already !== null);
+  // the bridge that is running was started without HELM_FIREFOX: waiting would be for nothing
+  if (firefox && already && !already.firefox)
+    console.log(`
+! A Helm bridge that does not accept Firefox is already running on port ${port}${already.extension ? " (another browser is connected to it)" : ""}.
+  Load the extension now; it connects once that bridge is gone. Restart every program that uses Helm: they share the
+  bridge of the one that started first, so that one has to restart too, with HELM_FIREFOX=1 in its Helm entry.`);
+  else if (!flag("--no-wait") && existsSync(bridgeEntry)) await waitForExtension(already !== null);
 }
 
 /**
@@ -157,7 +190,10 @@ else if (!DRY) {
 async function waitForExtension(bridgeRunning) {
   const own = bridgeRunning
     ? null
-    : spawn(process.execPath, [bridgeEntry], { stdio: ["pipe", "ignore", "ignore"], env: { ...process.env, HELM_PORT: String(port) } });
+    : spawn(process.execPath, [bridgeEntry], {
+        stdio: ["pipe", "ignore", "ignore"],
+        env: { ...process.env, HELM_PORT: String(port), ...(firefox ? { HELM_FIREFOX: "1" } : {}) },
+      });
   const stop = () => own?.kill();
   process.on("exit", stop);
   process.on("SIGINT", () => process.exit(130));
@@ -165,7 +201,7 @@ async function waitForExtension(bridgeRunning) {
   const t0 = Date.now();
   let ok = false;
   while (Date.now() - t0 < WAIT_MS) {
-    if ((await health())?.extension) {
+    if (connected(await health())) {
       ok = true;
       break;
     }

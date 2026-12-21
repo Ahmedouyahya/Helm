@@ -1,15 +1,17 @@
 import type { SnapshotMode } from "@helm/shared/snapshot";
 import type { OverlayState } from "../common/types.ts";
 import * as actions from "./actions/index.ts";
+import { appear, awaitChange, locateTarget } from "./await.ts";
 import { abortPageWork } from "./cancel.ts";
 import { withDialogs } from "./dialogs.ts";
-import { accName, clean, cssPath, isCandidate, isVisible, refFor, resolve, roleOf, walk } from "./dom.ts";
+import { accName, clean, controls, cssPath, isCandidate, isVisible, refFor, resolve, roleOf } from "./dom.ts";
+import { pageOutline } from "./outline.ts";
 import { overlay } from "./overlay.ts";
 import * as reading from "./read.ts";
 import { recordStart, recordStop } from "./record.ts";
-import { buildSnapshot } from "./snapshot.ts";
+import { buildSnapshot, httpError } from "./snapshot.ts";
 import * as storage from "./storage.ts";
-import { nextFrame, timersFlushed, waitIdle } from "./wait.ts";
+import { codeLoaded, keepPageLive, nextFrame, timersFlushed, waitIdle } from "./wait.ts";
 import { watchStart, watchStop } from "./watch.ts";
 
 /**
@@ -34,7 +36,17 @@ export const ops = {
     await nextFrame();
     return true;
   },
-  viewport: () => ({ dpr: devicePixelRatio, width: innerWidth, height: innerHeight }),
+  codeLoaded: () => {
+    keepPageLive();
+    return codeLoaded();
+  },
+  viewport: () => ({
+    dpr: devicePixelRatio,
+    width: innerWidth,
+    height: innerHeight,
+    /** the whole page, for full-page screenshots without a debugger */
+    page: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight },
+  }),
   watch: watchStart,
   unwatch: watchStop,
   record: (a: { on: boolean }) => (a.on ? recordStart() : recordStop()),
@@ -58,18 +70,40 @@ export const ops = {
   idle: withDialogs(async (a: { quietMs?: number; capMs?: number; afterLoad?: boolean }) => {
     if (a.afterLoad) await timersFlushed();
     else overlay.ripple();
-    await waitIdle(a.quietMs, a.capMs);
-    return {};
+    await waitIdle(a.quietMs, a.capMs, false);
+    return { status: a.afterLoad ? httpError() : undefined };
   }),
   describe: (t: { ref?: string; selector?: string; label?: string }) => {
     const { el } = resolve(t);
     return { name: accName(el), role: roleOf(el) };
   },
+  /** what sort of field something is, and how it is set now: browser_fill picks the action from it */
+  field: async (t: { ref?: string; selector?: string; label?: string; near?: string }) => {
+    const { el } = await locateTarget(t, true);
+    const role = roleOf(el);
+    const type = el.localName === "input" ? (el as HTMLInputElement).type : "";
+    const toggle = ["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].includes(role);
+    const kind = toggle
+      ? ("toggle" as const)
+      : type === "file"
+        ? ("file" as const)
+        : el.localName === "select" || role === "listbox"
+          ? ("choice" as const)
+          : ("text" as const);
+    return {
+      kind,
+      role,
+      name: accName(el),
+      on: type === "checkbox" || type === "radio" ? (el as HTMLInputElement).checked : el.getAttribute("aria-checked") === "true",
+    };
+  },
+  outline: pageOutline,
   read: reading.read,
   find: reading.find,
   extract: reading.extract,
   inspect: reading.inspect,
-  check: reading.check,
+  appear,
+  awaitChange,
   expect: (a: { assertions: reading.Assertion[] }) => reading.expect(a.assertions),
   storage: storage.storage,
   storageDump: storage.storageDump,
@@ -81,7 +115,7 @@ export const ops = {
       return { count: 0 };
     }
     const items: { ref: string; rect: DOMRect }[] = [];
-    for (const el of walk(document)) {
+    for (const el of controls()) {
       if (!isCandidate(el) || !isVisible(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth || r.width < 2 || r.height < 2) continue;

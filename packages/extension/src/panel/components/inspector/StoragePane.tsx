@@ -1,5 +1,6 @@
 import { Copy, RefreshCw } from "lucide-react";
 import { useTabData } from "../../hooks/useTabData.ts";
+import { t } from "../../i18n/index.ts";
 import { copy } from "../../lib/clipboard.ts";
 import { req } from "../../lib/rpc.ts";
 import { Button } from "../ui.tsx";
@@ -17,7 +18,7 @@ export function StoragePane() {
   });
   const data = loaded?.storage ?? null;
   const cookies = loaded?.cookies ?? [];
-  if (tabId === undefined) return <PaneEmpty text="Focus a tab to inspect its storage." />;
+  if (tabId === undefined) return <PaneEmpty text={t("insp.storageTab")} />;
   const kv = (title: string, o: Record<string, string>) => (
     <section className="mb-3">
       <div className="mb-1 text-[11px] font-medium text-muted">
@@ -34,7 +35,7 @@ export function StoragePane() {
               <button
                 type="button"
                 className="ms-auto opacity-0 group-hover:opacity-100"
-                aria-label={`Copy ${k}`}
+                aria-label={t("common.copy", { x: k })}
                 onClick={() => void copy(v)}
               >
                 <Copy className="size-3 text-faint" />
@@ -43,7 +44,7 @@ export function StoragePane() {
           ))}
         </ul>
       ) : (
-        <div className="text-[11.5px] text-faint">empty</div>
+        <div className="text-[11.5px] text-faint">{t("insp.empty")}</div>
       )}
     </section>
   );
@@ -51,13 +52,13 @@ export function StoragePane() {
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-2">
       <div className="mb-2 flex justify-end">
         <Button size="sm" tone="subtle" onClick={() => void load()}>
-          <RefreshCw className="size-3.5" /> Refresh
+          <RefreshCw className="size-3.5" /> {t("common.refresh")}
         </Button>
       </div>
       {err && <p className="mb-2 text-[12px] text-warn">{err}</p>}
       {data && kv("localStorage", data.local)}
       {data && kv("sessionStorage", data.session)}
-      {kv("Cookies", Object.fromEntries(cookies.map((c) => [`${c.name}${c.httpOnly ? " (httpOnly)" : ""}`, c.value])))}
+      {kv(t("insp.cookies"), Object.fromEntries(cookies.map((c) => [`${c.name}${c.httpOnly ? " (httpOnly)" : ""}`, c.value])))}
     </div>
   );
 }

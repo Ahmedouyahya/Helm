@@ -1,12 +1,13 @@
 import { HelmError } from "@helm/shared/errors";
-import { clean, deepQueryAll, describe, isVisible, resolve, type TargetArgs, targetOf } from "../dom.ts";
+import { locateTarget } from "../await.ts";
+import { clean, deepQueryAll, describe, isVisible, type TargetArgs, targetOf } from "../dom.ts";
 import { type ActionResult, center } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
 import { dispatchClick } from "./click.ts";
 
 export async function select(t: TargetArgs & { values: string[]; el?: Element }): Promise<ActionResult> {
-  const el = t.el ?? resolve(t).el;
+  const el = t.el ?? (await locateTarget(t, true)).el;
   await reveal(el);
   await overlay.point(el, "Select");
   const want = t.values.map((v) => v.trim().toLowerCase());

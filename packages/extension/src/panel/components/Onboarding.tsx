@@ -2,31 +2,29 @@ import { DEFAULT_PORT } from "@helm/shared/constants";
 import { Check, Copy, RotateCw } from "lucide-react";
 import { motion } from "motion/react";
 import { useState } from "react";
+import { inFirefox } from "../../common/browser.ts";
+import { t } from "../i18n/index.ts";
 import { copy } from "../lib/clipboard.ts";
 import { mcpSnippet } from "../lib/mcp-snippet.ts";
 import { req } from "../lib/rpc.ts";
 import { useStore } from "../store.ts";
 import { Button, cx, Mark, Spinner, useNow } from "./ui.tsx";
 
-const STEPS = [
-  {
-    title: "Add Helm to your agent",
-    body: "In the Helm repo run this once. It adds Helm to every agent it finds (Claude Code, OpenCode, Cursor, VS Code, Gemini CLI, Codex, Zed and more) and prints the entry for any other MCP client.",
-    code: "npm run quickstart",
-  },
-  { title: "Restart the agent", body: "It starts the Helm bridge. This panel connects by itself: no token, no pairing." },
-  {
-    title: "Ask your agent",
-    body: "“Open example.com with Helm and tell me what's there.” You'll see every step here, with Stop one click away.",
-  },
-];
+const COMMAND = inFirefox() ? "npm run quickstart -- --browser firefox" : "npm run quickstart";
 
 export function Onboarding() {
   const conn = useStore((s) => s.state?.conn);
   // the retry countdown only ticks while there is one to show
   const now = useNow(Boolean(conn?.nextRetryAt) && conn?.status !== "connected", 250);
   const [showCfg, setShowCfg] = useState(false);
+  // a bridge that is running but turns this browser away needs the user, not another retry
+  const refused = conn?.refused ? conn.lastError : undefined;
   const retryIn = conn?.nextRetryAt ? Math.max(0, Math.ceil((conn.nextRetryAt - now) / 1000)) : 0;
+  const steps = [
+    { title: t("start.1"), body: t("start.1b"), code: COMMAND },
+    { title: t("start.2"), body: t("start.2b") },
+    { title: t("start.3"), body: t("start.3b") },
+  ];
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 pt-6">
       <div className="flex flex-col items-center text-center">
@@ -42,15 +40,13 @@ export function Onboarding() {
           </div>
         </motion.div>
         <h1 className="text-[17px] font-semibold tracking-[-0.01em]">
-          Put your agent at the <span className="text-grad">helm</span>
+          {t("start.title1")} <span className="text-grad">{t("start.title2")}</span>
         </h1>
-        <p className="mt-1 max-w-[280px] text-[12.5px] text-muted">
-          Your coding agent drives this browser. You watch every move, and Stop is always one click away.
-        </p>
+        <p className="mt-1 max-w-[280px] text-[12.5px] text-muted">{t("start.intro")}</p>
       </div>
 
       <ol className="mt-6 space-y-2">
-        {STEPS.map((s, i) => (
+        {steps.map((s, i) => (
           <motion.li
             key={s.title}
             initial={{ opacity: 0, y: 6 }}
@@ -67,7 +63,7 @@ export function Onboarding() {
               {s.code && (
                 <button
                   type="button"
-                  onClick={() => void copy(s.code, "Command copied")}
+                  onClick={() => void copy(s.code ?? "", t("start.cmdCopied"))}
                   className="mt-2 flex w-full items-center gap-2 rounded-lg border hairline bg-ink px-2.5 py-1.5 text-start font-mono text-[12px] hover-bg"
                 >
                   <span className="text-faint">$</span>
@@ -90,14 +86,16 @@ export function Onboarding() {
         {conn?.status === "connected" ? <Check className="size-4 text-ok" /> : <Spinner className="text-warn" />}
         <div className="min-w-0 flex-1 text-[12px]">
           <div className="font-medium">
-            {conn?.status === "connected" ? "Connected to the bridge" : `Waiting for the bridge on 127.0.0.1:${conn?.port ?? DEFAULT_PORT}`}
+            {conn?.status === "connected" ? t("start.connected") : t("start.waiting", { port: conn?.port ?? DEFAULT_PORT })}
           </div>
           <div className="text-[11.5px] text-muted">
-            {conn?.status === "connected" ? "You're set. Ask your agent." : retryIn ? `Retrying in ${retryIn}s` : "Checking…"}
+            {conn?.status === "connected"
+              ? t("start.set")
+              : (refused ?? (retryIn ? t("bar.retryIn", { n: retryIn }) : t("start.checking")))}
           </div>
         </div>
         <Button size="sm" onClick={() => void req({ cmd: "reconnect" })}>
-          <RotateCw className="size-3.5" /> Retry
+          <RotateCw className="size-3.5" /> {t("common.retry")}
         </Button>
       </div>
 
@@ -107,7 +105,7 @@ export function Onboarding() {
           className="text-[11.5px] text-muted underline-offset-2 hover:text-fg hover:underline"
           onClick={() => setShowCfg((v) => !v)}
         >
-          {showCfg ? "Hide" : "Prefer to edit the config yourself?"}
+          {showCfg ? t("start.hide") : t("start.manual")}
         </button>
         {showCfg && (
           <div className="relative mt-2 text-start">
@@ -116,8 +114,8 @@ export function Onboarding() {
             </pre>
             <button
               type="button"
-              aria-label="Copy snippet"
-              onClick={() => void copy(mcpSnippet(conn?.port ?? DEFAULT_PORT), "Snippet copied")}
+              aria-label={t("start.copySnippet")}
+              onClick={() => void copy(mcpSnippet(conn?.port ?? DEFAULT_PORT), t("start.snippetCopied"))}
               className="absolute right-2 top-2 text-faint hover:text-fg"
             >
               <Copy className="size-3.5" />

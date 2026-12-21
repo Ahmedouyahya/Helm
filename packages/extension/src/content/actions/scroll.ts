@@ -1,5 +1,6 @@
-import { describe, resolve } from "../dom.ts";
-import type { ActionResult } from "../input.ts";
+import { locateTarget } from "../await.ts";
+import { describe, resolve, type TargetArgs, targetOf } from "../dom.ts";
+import { type ActionResult, scrolling } from "../input.ts";
 import { overlay, scrollSettled } from "../overlay.ts";
 import { waitIdle } from "../wait.ts";
 
@@ -26,37 +27,40 @@ export function scrollTarget(): Element | Window {
   return best ?? window;
 }
 
-export async function scroll(a: {
-  direction?: "up" | "down" | "left" | "right";
-  amount?: number;
-  to?: "top" | "bottom";
-  ref?: string;
-  container?: string;
-}): Promise<ActionResult> {
+export async function scroll(
+  a: Omit<TargetArgs, "ref"> & {
+    direction?: "up" | "down" | "left" | "right";
+    amount?: number;
+    to?: "top" | "bottom";
+    ref?: string;
+    container?: string;
+  },
+): Promise<ActionResult> {
   // demo mode scrolls at a pace the viewer can follow; fast mode jumps
   const behavior = (overlay.demo ? "smooth" : "instant") as ScrollBehavior;
-  if (a.ref && !a.direction && !a.to) {
-    const { el } = resolve({ ref: a.ref });
-    el.scrollIntoView({ block: "center", inline: "nearest", behavior });
+  if ((a.ref || a.selector || a.label) && !a.direction && !a.to) {
+    const { el } = await locateTarget(a);
+    scrolling(el, () => el.scrollIntoView({ block: "center", inline: "nearest", behavior }));
     if (overlay.demo) await scrollSettled(() => el.getBoundingClientRect().top);
     await overlay.point(el, "Scroll");
     await waitIdle(200, 1500);
-    return { summary: `Scrolled ${describe(el)} into view` };
+    return { summary: `Scrolled ${describe(el)} into view`, target: targetOf(el) };
   }
   const target: Element | Window = a.container ? resolve({ ref: a.container }).el : scrollTarget();
   const isWin = target === window;
+  const box = isWin ? null : (target as Element);
   const viewportH = isWin ? innerHeight : (target as Element).clientHeight;
   if (a.to) {
-    target.scrollTo({ top: a.to === "top" ? 0 : 1e9, behavior });
+    scrolling(box, () => target.scrollTo({ top: a.to === "top" ? 0 : 1e9, behavior }));
   } else {
     const dir = a.direction ?? "down";
     const amt = a.amount ?? Math.round(viewportH * 0.85);
     const dx = dir === "left" ? -amt : dir === "right" ? amt : 0;
     const dy = dir === "up" ? -amt : dir === "down" ? amt : 0;
-    target.scrollBy({ left: dx, top: dy, behavior });
+    scrolling(box, () => target.scrollBy({ left: dx, top: dy, behavior }));
   }
   if (overlay.demo) await scrollSettled(() => (isWin ? scrollX + scrollY : (target as Element).scrollLeft + (target as Element).scrollTop));
-  await waitIdle(250, 1500);
+  await waitIdle(200, 1500);
   const y = isWin ? scrollY : (target as Element).scrollTop;
   const max = isWin
     ? (document.scrollingElement?.scrollHeight ?? 0) - innerHeight

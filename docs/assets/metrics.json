@@ -1,19 +1,19 @@
 {
-  "measured": "2026-12-19",
+  "measured": "2026-12-21",
   "browser": "Brave 158",
   "node": "v22.23.1",
-  "checks": 49,
-  "snapshotMs": 5,
-  "backgroundClickMs": 219,
+  "checks": 70,
+  "snapshotMs": 9,
+  "backgroundClickMs": 136,
   "task": {
     "steps": 5,
-    "full": 20424,
-    "changes": 2636,
-    "eco": 2636,
-    "flow": 194,
-    "flowMs": 1062
+    "full": 20449,
+    "changes": 2656,
+    "eco": 2656,
+    "flow": 192,
+    "flowMs": 673
   },
-  "flowReplay2StepsMs": 428,
-  "stopMs": 4,
-  "reconnectMs": 112
+  "flowReplay2StepsMs": 287,
+  "stopMs": 3,
+  "reconnectMs": 56
 }

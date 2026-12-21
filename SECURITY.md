@@ -26,16 +26,17 @@ Helm gives an AI agent the same browser powers you have - including your logged-
 ## Local-only by design
 
 - The bridge binds **`127.0.0.1` only** (`ws://127.0.0.1:8777` by default).
-- The extension ID is pinned by a public key in the manifest. The bridge rejects WebSocket upgrades unless the `Origin` is exactly `chrome-extension://<pinned-id>` (extra IDs only if you explicitly set `HELM_EXTENSION_ID`). A web page cannot open the socket from page context.
+- The extension ID is pinned by a public key in the manifest. The bridge rejects WebSocket upgrades unless the `Origin` is exactly `chrome-extension://<pinned-id>` (extra IDs only if you explicitly set `HELM_EXTENSION_ID`; Firefox only if you turn it on, see below). A web page cannot open the socket from page context.
+- **Firefox** gives every install a random origin (`moz-extension://<uuid>`), so it cannot be pinned in advance. The bridge refuses it by default. With `HELM_FIREFOX=1` or `--firefox` (what `npm run setup -- --firefox` writes) it accepts any well-formed Firefox extension origin: web pages are still refused, but another extension installed in your Firefox could connect in place of Helm, receive the agent's calls and answer them. To accept only your own install, set `HELM_EXTENSION_ID=<uuid>` (shown in the panel under Settings → About) instead of `HELM_FIREFOX=1`, or use `HELM_TOKEN`.
 - Peer bridges (another agent session sharing the same browser) must prove they know a random per-process secret kept in a `0600` token file in `$XDG_RUNTIME_DIR` (or a private `helm-<uid>` directory under the temp dir), and must not send an `Origin` header. The proof goes both ways and the secret never goes on the wire: the peer sends a random nonce, the primary answers with an HMAC of it and a nonce of its own, and the peer answers with an HMAC of that. A peer therefore never sends calls to, or trusts results from, a process on the port that cannot prove it is the bridge that wrote the token (for example after a crash left the file behind). A peer trusts a token file only if it is a regular file owned by the same user with no group or other access (no symlinks), so another local user cannot plant one and squat the port.
-- There is no cloud relay, no remote code, no analytics, no update pings, and no external API calls. The only network traffic is your browser's normal traffic plus the loopback WebSocket.
+- There is no cloud relay, no remote code, no analytics, and no external API calls you did not ask for (daily update checks exist, off by default). The only network traffic is your browser's normal traffic plus the loopback WebSocket.
 - Protocol frames are versioned; a mismatch closes the socket instead of guessing. Each link has its own parser that accepts only the frame types allowed in that direction and validates their nested shapes (error codes, result files and images, session info).
 
 ## Extension permissions and why
 
 | Permission | Why Helm has it |
 |---|---|
-| `tabs`, `tabGroups`, `sessions` | List/focus/close tabs, create the Helm group, restore closed tabs |
+| `tabs`, `tabGroups`, `sessions` | List/focus/close tabs, group agent tabs, close unused ones, restore closed tabs |
 | `scripting`, `<all_urls>` | Read the DOM, snapshot refs, click/type, inject the overlay |
 | `sidePanel` | The cockpit |
 | `storage` | Settings, site grants, pause state, in-session activity |
@@ -43,12 +44,15 @@ Helm gives an AI agent the same browser powers you have - including your logged-
 | `webNavigation` | Wait for loads and detect navigation |
 | `webRequest` | Network metadata capture when deep mode is off |
 | `cookies` | Cookie list/set/remove with strict scoping (below) |
-| `downloads` | Trigger and track downloads the agent asks for |
+| `downloads` | Save files the agent asks for, and track the ones that come from its actions |
+| `contentSettings` | Chromium only: let a site start more than one download while an agent acts on it, for as long as it acts |
 | `debugger` | Deep mode only: trusted input, network bodies, screenshots, PDF, CDP |
-| `offscreen` | Clipboard fallback |
-| `clipboardRead`, `clipboardWrite` | Explicit clipboard tools |
+| `offscreen` | Clipboard access (Chromium) |
+| `clipboardRead`, `clipboardWrite` | Explicit clipboard tools, and copies a page makes when the agent clicks its "Copy" button |
 | `notifications` | Approval prompts when the panel is closed |
 | `history`, `bookmarks` | History/bookmark search when the agent asks |
+
+The Firefox build asks for the same list without `sidePanel`, `debugger` and `offscreen`, which Firefox does not have. It can also ask for `userScripts`, only when you turn on **Scripts on strict pages** in Settings: it lets `browser_eval` run on pages whose security policy forbids `eval`. The same rules apply to those calls as to every other `browser_eval`.
 
 `debugger` produces the strongest install warning. It is only attached while deep mode is on for a specific tab, and detaching ends it. Closing the browser's "started debugging" banner also turns deep mode off.
 
@@ -64,6 +68,10 @@ Helm gives an AI agent the same browser powers you have - including your logged-
 - **Approval cards on the page** accept *Allow* only after they have been on screen and unobscured for half a second (occlusion tracking where the browser supports it), so a page cannot trick a click into an approval. Only real (trusted) clicks count.
 - **Stop / Takeover** aborts all in-flight calls inside the extension (`PAUSED`) and persists across service-worker restarts. The abort reaches the work itself: page messages, load waits, trusted input and human-paced typing in the page stop mid-way, and calls queued behind it never start. Resume or hand back is one click. `Alt+Shift+P` works globally.
 - **Dialogs** (`alert`, `confirm`, `prompt`, `beforeunload`) are answered by the tab's dialog policy only while the agent is acting on the tab. A dialog you trigger yourself on a granted site is left to you. Dialog reports come from the page's own world and are shown to the agent as page content.
+
+- **Your tabs stay yours.** An agent may close tabs it opened. For a tab you opened it asks, both to use it and to close it, unless you chose otherwise in Settings; when it is done, or has not used the tab for a while, the tab goes back to you and it has to ask again. Setting "Taking over my tabs" to Allow opens every tab to every agent, except on sensitive sites.
+- **Files.** Uploads and downloads are allowed by default. An upload can send any file the bridge can read, so a page that talks an agent into something could use it: set Uploads to Ask to see the file names and the site first. Downloads come from the agent's own requests and from pages it acts on; a file is matched to an action by time and site (the page, its frames, and pages it goes on to), so one you start on the same site while the agent acts there counts as the agent's. A sensitive site always asks before an agent saves a file from it by address. The browser's own check of harmful files is never overridden.
+- **New tabs and copies.** A browser lets a page open a tab or write the clipboard only right after a real click. When the agent clicks, types or runs a script and the browser refuses the page for that reason, Helm does it instead. The request comes from the page, so it gets no more than a click would give it: only while such a call runs on that very tab, one new tab per call, `http` and `https` only, text up to 1 MB, and never a read of your clipboard. A page the agent merely opens or reads gets nothing. The result, and so Activity, names the tab and quotes the start of the text. This does mean that a page the agent clicks on can replace what is on your clipboard, as a page you click on can.
 
 Every approval is tied to a tab and a specific kind (claim, deep, risky, sensitive), expires after 120 s, and is dropped if the tab closes. A sensitive site is asked about before a call acts on it and again when a call ends on it (a click, a navigation or a new tab that lands there), so its content does not go back to the agent before you say yes.
 
@@ -112,13 +120,17 @@ Secrets let the agent enter a value without reading it.
 
 ## Updates
 
-Besides a reviewer model you configure yourself (see Helm guard), the update check is the one request Helm makes off your machine: a GET to GitHub for the project's latest release (or its `package.json` before the first release). It runs only when you click Check or the agent calls `browser_update`, which shows in Activity. It sends no identifier and downloads no code. Installing an update is `git pull` and a local build that you or your agent run; the extension never updates itself or loads remote code.
+Besides a reviewer model you configure yourself (see Helm guard), the update check is the one request Helm makes off your machine: a GET to GitHub for the project's latest release (or its `package.json` before the first release). It runs when you click Check or the agent calls `browser_update`, which shows in Activity, and once a day if you turn on Settings → Updates (off by default). It sends no identifier and downloads no code.
+
+Installing (**Update now**, `browser_update {action:"install"}`, or the "Daily, and install" setting) makes the bridge run `npm run update` in the Helm folder it was started from. The request carries nothing but "update": the bridge pulls from the clone's own upstream, fast-forward only, refuses when there are local changes, builds locally, and goes back to the previous commit if that fails. So you trust whoever can push to that upstream, as with any `git pull`; leave automatic installs off if you want to read changes first. The extension itself never downloads or runs new code; it reloads from its own folder.
+
+For the seconds a reload takes, the list of agent tabs, watches and a running recording is written to the extension's local storage and removed on start. Chat, activity and pictures are not part of it.
 
 ## Site memory
 
 Helm keeps, per site, which actions worked on which page and where they led, so the agent does not explore the same site twice.
 
-- **Stored:** page paths (ids generalized, query strings dropped), page titles, the role and accessible name of elements acted on, use counts, and short notes the agent chose to save.
+- **Stored:** page paths (ids generalized, query strings dropped), page titles, the names and paths of the site's menu links, the names of form fields (never what is in them), the role and accessible name of elements acted on, use counts, and short notes the agent chose to save.
 - **Never stored:** typed text, field values, cookies, page content, screenshots. A rich-text editor is named only by its label or placeholder, never by its content; an editor without one is not recorded.
 - **Never recorded for:** sensitive sites, private (incognito) windows, pages that are not http(s).
 - **Where:** `chrome.storage.local` in this browser profile only. It is not sent to the bridge except as part of a tool result the agent asked for, and never anywhere else.
@@ -166,7 +178,7 @@ An optional reviewer, off by default, turned on in Settings → Safety. It is a 
 - Screenshots of sensitive pages are stored in session memory and visible in the panel. Private fields are covered in them, but other content the page shows (an account balance, a message) is not.
 - Extensions are loaded unpacked for personal use. This is not a Chrome Web Store-hardened build: the permission set is broad by design.
 - **Other accounts on the same computer.** The bridge accepts the extension by its `chrome-extension://<id>` Origin header. Web pages cannot forge it, and a process running as you could already read your browser profile, so on a one-person computer that is enough (decision D9). But only browsers enforce Origin: a program run by *another* user account on the same machine can reach `127.0.0.1:8777`, send that header, and take over the extension link, receiving the agent's calls and answering them. Saved secret values never cross the link. On a computer with other accounts you do not trust, start the bridge with `HELM_TOKEN=<a long random value>` in your agent's MCP entry and enter the same value in the panel under Settings → Connection → Bridge token. The link is then refused without it. A pairing step that does this for you is on the roadmap.
-- The E2E test build (`packages/extension/dist-e2e`) exposes internals to the test harness. Never load it as your everyday extension; production builds (`dist`) do not contain the hook.
+- The E2E test build (`packages/extension/dist-e2e`) exposes internals to the test harness. Never load it (or `dist-firefox-e2e`) as your everyday extension; production builds (`dist`, `dist-firefox`) do not contain the hook.
 
 ## Hardening checklist
 

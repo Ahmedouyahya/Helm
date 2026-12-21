@@ -1,6 +1,8 @@
 import { HelmError } from "@helm/shared";
 import { originOf, store } from "./core/store.ts";
 import { abortAll, abortTab } from "./executor/index.ts";
+import { giveBack } from "./services/agent-tabs.ts";
+import { dropAsks } from "./services/downloads.ts";
 import { pushOverlay, syncOverlays } from "./services/tabs.ts";
 import { pruneWatches } from "./services/watch.ts";
 
@@ -12,14 +14,20 @@ import { pruneWatches } from "./services/watch.ts";
 export function setPaused(paused: boolean): void {
   if (store.paused === paused) return;
   store.paused = paused;
-  if (paused) abortAll(new HelmError("PAUSED", "The user pressed Stop."));
+  if (paused) {
+    abortAll(new HelmError("PAUSED", "The user pressed Stop."));
+    dropAsks();
+  }
   refresh();
 }
 
 export function setTakeover(on: boolean): void {
   if (store.takeover === on) return;
   store.takeover = on;
-  if (on) abortAll(new HelmError("PAUSED", "The user took over the browser."));
+  if (on) {
+    abortAll(new HelmError("PAUSED", "The user took over the browser."));
+    dropAsks();
+  }
   // the agent's next result on each of its tabs says the page may have changed under it
   else for (const m of store.tabs.values()) if (m.owned || m.grantOnce) m.resumeNote = true;
   refresh();
@@ -33,14 +41,11 @@ export function handBack(): void {
 
 /** The user withdrew a tab from Helm: calls on it end now and its lease is released. */
 export async function revokeTab(tabId: number): Promise<void> {
-  const m = store.meta(tabId);
-  m.grantOnce = false;
-  m.owned = false;
-  m.lease = undefined;
   const t = await chrome.tabs.get(tabId).catch(() => null);
   const o = originOf(t?.url);
   if (o) store.grants.delete(o);
   abortTab(tabId, new HelmError("NEED_GRANT", `The user took tab ${tabId} back from Helm.`));
+  await giveBack(tabId);
   await pruneWatches();
   store.changed();
   await pushOverlay(tabId);

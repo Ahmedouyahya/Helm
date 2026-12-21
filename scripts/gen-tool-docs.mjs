@@ -9,7 +9,7 @@ const { TOOLS, toolJsonSchema, toolTimeout, UNTRUSTED_NOTE } = await import("../
 const GROUPS = [
   ["Tabs & windows", /^browser_(tabs|tab_|window_|search_history)/],
   ["Navigate & read", /^browser_(navigate|history|snapshot|read|inspect|find|extract|diff|frames)$/],
-  ["Act", /^browser_(click|type|press|scroll|hover|select|focus|drag|clipboard|upload|download)$/],
+  ["Act", /^browser_(click|type|fill|press|scroll|hover|select|focus|drag|clipboard|upload|download)$/],
   ["Wait & verify", /^browser_(wait_for|expect|batch)$/],
   ["Site memory and flows", /^browser_(memory|flow)$/],
   ["Secrets, watches, guard and updates", /^browser_(secrets|watch|guard|update)$/],

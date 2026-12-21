@@ -12,6 +12,9 @@ export type Mode = "fast" | "demo" | "eco";
 export type DemoSpeed = 0.5 | 1 | 2;
 export const DEMO_SPEEDS: readonly DemoSpeed[] = [0.5, 1, 2];
 
+/** What the agent may do about one kind of thing: only after a yes, without asking, or not at all. */
+export type Access = "ask" | "allow" | "never";
+
 export interface Settings {
   port: number;
   token: string;
@@ -40,6 +43,26 @@ export interface Settings {
   reviewerUrl: string;
   reviewerModel: string;
   reviewerKey: string;
+  /** where the agent's tabs open: the user's window, or one of their own */
+  agentWindow: "shared" | "own";
+  /** tab groups: none, one called Helm, or one per agent */
+  tabGroups: "off" | "one" | "agent";
+  /** close tabs the agent opened (and give back tabs it took over) after this many minutes without use; 0: never */
+  tabIdleMin: number;
+  /** most tabs one agent may have open; 0: no limit */
+  tabLimit: number;
+  /** taking over a tab the user opened */
+  claimTabs: Access;
+  /** closing a tab the user opened */
+  closeMyTabs: Access;
+  /** files the agent saves, or a page saves because of what the agent did */
+  downloads: Access;
+  /** folder inside the browser's download folder for those files; "": the download folder itself */
+  downloadFolder: string;
+  /** files from this computer the agent attaches to a page */
+  uploads: Access;
+  /** newer versions of Helm. off: only when asked. notify: look once a day. auto: also install and load them */
+  updates: "off" | "notify" | "auto";
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -63,10 +86,28 @@ export const DEFAULT_SETTINGS: Settings = {
   reviewerUrl: "",
   reviewerModel: "",
   reviewerKey: "",
+  agentWindow: "shared",
+  tabGroups: "agent",
+  tabIdleMin: 30,
+  tabLimit: 20,
+  claimTabs: "ask",
+  closeMyTabs: "ask",
+  downloads: "allow",
+  downloadFolder: "",
+  uploads: "allow",
+  updates: "off",
 };
 
 /** Longest single wait the worker times for a hidden page (content/wait.ts sleep). */
 export const TICK_MAX_MS = 5_000;
+
+/**
+ * How long after its document was parsed a page may go on loading files before Helm stops waiting for
+ * them. A stalled image, font or tracker keeps a page "loading" for minutes while it is already usable.
+ */
+export const LOAD_GRACE_MS = 2_000;
+/** The same for a page that has all its scripts and styles and only waits for pictures, fonts or frames. */
+export const CODE_GRACE_MS = 400;
 
 export type ConnStatus = "connecting" | "connected" | "disconnected";
 
@@ -76,6 +117,8 @@ export interface ConnState {
   latency?: number;
   serverVersion?: string;
   lastError?: string;
+  /** a bridge is running but does not accept this browser: lastError says what the user has to do */
+  refused?: boolean;
   everConnected: boolean;
   since: number;
   nextRetryAt?: number;
@@ -117,6 +160,8 @@ export interface UpdateInfo {
   newer: boolean;
   url?: string;
   error?: string;
+  /** a newer build is already in the extension's folder */
+  ready?: boolean;
 }
 
 /** One remembered site, as the panel lists it. */
@@ -128,7 +173,7 @@ export interface MemorySite {
   notes: number;
 }
 
-export type ApprovalKind = "claim" | "deep" | "risky" | "sensitive" | "guard";
+export type ApprovalKind = "claim" | "deep" | "risky" | "sensitive" | "guard" | "close" | "download" | "upload";
 
 export interface Approval {
   id: string;
@@ -161,6 +206,42 @@ export interface TabView {
   pinned?: boolean;
   audible?: boolean;
   muted?: boolean;
+  /** the user pinned it open: Helm does not close it for lack of use */
+  keep?: boolean;
+}
+
+/** A tab Helm closed, so the user can have it back and the agent can be told where it went. */
+export interface ClosedTab {
+  id: string;
+  tabId: number;
+  title: string;
+  url: string;
+  favIconUrl?: string;
+  agent?: string;
+  at: number;
+  /** the agent closed it, the user did from the panel, or Helm did because nothing used it */
+  why: "agent" | "user" | "idle";
+}
+
+/** A file that came from something an agent did. */
+export interface DownloadView {
+  id: number;
+  name: string;
+  /** full path, once the browser chose it */
+  path?: string;
+  /** host it came from */
+  from: string;
+  /** asking: waits for the user's yes. held: the browser itself holds it as possibly harmful. */
+  state: "running" | "asking" | "held" | "done" | "failed" | "cancelled";
+  bytes: number;
+  total?: number;
+  at: number;
+  agent: string;
+  session?: string;
+  tabId?: number;
+  error?: string;
+  /** a browser_download call already returned it, so the next wait is for another one */
+  told?: boolean;
 }
 
 export type ActivityStatus = "running" | "ok" | "error" | "cancelled";
@@ -210,13 +291,30 @@ export interface Shot {
   mode: string;
 }
 
+/** What the panel shows about newer versions of Helm. */
+export interface UpdateState {
+  /** a published version newer than this one */
+  latest?: string;
+  url?: string;
+  /** a newer build is in the extension's folder: a reload loads it */
+  ready?: boolean;
+  installing?: boolean;
+  /** why the last install did not work */
+  note?: string;
+}
+
 export interface PanelState {
+  update: UpdateState;
   version: string;
   browser: string;
+  /** false where the browser has no debugger API (Firefox): the panel then offers no deep mode */
+  deepSupported: boolean;
   conn: ConnState;
   paused: boolean;
   takeover: boolean;
   tabs: TabView[];
+  closedTabs: ClosedTab[];
+  downloads: DownloadView[];
   approvals: Approval[];
   running: Running[];
   task: TaskInfo | null;
@@ -230,7 +328,17 @@ export interface PanelState {
 }
 
 /** One replayable step of a flow, or a hand-off to whoever runs it (the agent, or you from the panel). */
-export type FlowStep = { tool: string; args: Record<string, unknown>; say: string } | { hand: string };
+export type FlowStep =
+  | {
+      tool: string;
+      args: Record<string, unknown>;
+      say: string;
+      /** passed over when its target is not there (a banner that only shows sometimes) */
+      optional?: boolean;
+      /** which of the flow's tabs it runs in: 0 or none is the first, 1 the first one a step opened */
+      tab?: number;
+    }
+  | { hand: string };
 
 export interface Flow {
   name: string;
@@ -256,6 +364,10 @@ export interface FlowRecordingView {
   by: "agent" | "you";
   name?: string;
   says: string[];
+  /** no more steps fit */
+  full?: boolean;
+  /** what was done but cannot be replayed */
+  lost?: string[];
 }
 
 export interface FlowPauseView {
@@ -316,6 +428,12 @@ export type PanelRequest =
   | { cmd: "focusTab"; tabId: number }
   | { cmd: "closeTab"; tabId: number }
   | { cmd: "newTab"; url?: string }
+  | { cmd: "keepTab"; tabId: number; keep: boolean }
+  | { cmd: "closeAgentTabs"; agent?: string }
+  | { cmd: "reopenTab"; id: string }
+  | { cmd: "showDownload"; id: number }
+  | { cmd: "cancelDownload"; id: number }
+  | { cmd: "clearDownloads" }
   | { cmd: "reconnect" }
   | { cmd: "clearActivity" }
   | { cmd: "snapshot"; tabId?: number }
@@ -335,20 +453,33 @@ export type PanelRequest =
   | { cmd: "memorySites" }
   | { cmd: "memoryMap"; tabId?: number; site?: string }
   | { cmd: "memoryForget"; site?: string }
+  | {
+      cmd: "memoryEdit";
+      site: string;
+      page: string;
+      remove?: boolean;
+      dropStep?: { act: string; role: string; name: string };
+      dropNote?: string;
+      addNote?: string;
+    }
   | { cmd: "secrets" }
   | { cmd: "secretSave"; name: string; value?: string; sites: string[]; note?: string }
   | { cmd: "secretDelete"; name: string }
   | { cmd: "watchStop"; id?: string }
   | { cmd: "updateCheck" }
+  | { cmd: "updateInstall" }
   | { cmd: "reloadExtension" }
   | { cmd: "reviewerTest" }
   | { cmd: "flows" }
-  | { cmd: "flowRun"; name: string; tabId?: number }
+  | { cmd: "flowRun"; name: string; tabId?: number; vars?: Record<string, string> }
   | { cmd: "flowResume"; run: string; skip?: boolean }
   | { cmd: "flowCancel"; run: string }
   | { cmd: "flowRecord"; tabId: number }
   | { cmd: "flowHand"; say: string }
-  | { cmd: "flowRecordStop"; name?: string; description?: string }
+  | { cmd: "flowUndo" }
+  | { cmd: "flowEdit"; name: string; rename?: string; description?: string; removeStep?: number; optional?: number }
+  /** keep: false throws the recording away */
+  | { cmd: "flowRecordStop"; name?: string; description?: string; keep?: boolean }
   | { cmd: "flowDelete"; name: string }
   | { cmd: "chatCall"; id: string; tool: string; args: Record<string, unknown> }
   | { cmd: "chatCancel"; id: string };
@@ -367,6 +498,12 @@ export interface PanelResponses {
   focusTab: null;
   closeTab: null;
   newTab: number | null;
+  keepTab: null;
+  closeAgentTabs: number;
+  reopenTab: null;
+  showDownload: null;
+  cancelDownload: null;
+  clearDownloads: null;
   reconnect: null;
   clearActivity: null;
   snapshot: string;
@@ -384,13 +521,16 @@ export interface PanelResponses {
   toggleOverlay: boolean;
   activityExport: Activity[];
   memorySites: MemorySite[];
-  memoryMap: SiteMap | null;
+  /** the map of the tab's site, and which of its pages the tab is on */
+  memoryMap: { map: SiteMap; here: string } | null;
+  memoryEdit: null;
   memoryForget: number;
   secrets: SecretInfo[];
   secretSave: SecretInfo[];
   secretDelete: SecretInfo[];
   watchStop: number;
   updateCheck: UpdateInfo;
+  updateInstall: { text: string; ready: boolean };
   reloadExtension: null;
   reviewerTest: { ok: boolean; verdict?: string; reason?: string; ms?: number; error?: string };
   flows: Flow[];
@@ -399,6 +539,8 @@ export interface PanelResponses {
   flowCancel: null;
   flowRecord: null;
   flowHand: null;
+  flowUndo: null;
+  flowEdit: Flow[];
   flowRecordStop: Flow | null;
   flowDelete: Flow[];
   chatCall: ChatCallResult;

@@ -1,9 +1,15 @@
 node_modules/
 dist/
 dist-e2e/
+dist-firefox/
+dist-firefox-e2e/
 *.log
 .e2e/
 coverage/
 exports/
 release/
 *.ndjson
+dist.new/
+dist-e2e.new/
+dist-firefox.new/
+dist-firefox-e2e.new/

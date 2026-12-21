@@ -37,7 +37,7 @@
 
 **Verification**
 
-- 403 unit tests (line coverage enforced as a floor in CI), 49 real-browser E2E checks, full `npm run verify`, GitHub Actions CI.
+- 551 unit tests (line coverage enforced as a floor in CI), 77 real-browser E2E checks in Chromium and 78 in Firefox, full `npm run verify`, GitHub Actions CI.
 - Measured on this machine: snapshot median ~4 ms, Stop ~3 ms, reconnect ~106 ms after a bridge restart.
 
 ## Next (v0.2 candidates)
@@ -54,12 +54,12 @@ These are deliberately *not* in v0.1. `browser_cdp` can already reach most of th
 12. **More languages** - each is one JSON file; `npm run i18n -- --add <code>`.
 7. **Automatic pairing** - the Settings field for `HELM_TOKEN` exists; the open work is having setup generate the token, write it into the agent configs, and pair the panel in one step, so it can be on by default.
 8. **Per-site policy presets** - e.g. "read-only" origins where writes/clicks are blocked, and a one-click "grant for 1 hour" in addition to once/always.
-9. **Firefox/WebExtensions investigation** - only if `browser_snapshot`, `sidePanel`, and debugger equivalents can be kept at parity; otherwise stay Chromium-first.
+9. **Signed Firefox add-on** - an unlisted build signed by Mozilla on each release, so Firefox keeps it installed; perhaps WebDriver BiDi for what deep mode does in Chromium.
 10. **Packaging** - a signed CRX/zip for personal installs, versioned release notes, and a permission-justification doc. Not a Web Store submission while `debugger` and `<all_urls>` are required.
 
 ## Known limitations
 
-- **Chromium only.** Brave/Chrome/Edge. No Firefox, Safari, or mobile build.
+- **No deep mode in Firefox**, which has no debugger API for extensions, and no signed Firefox add-on yet ([FIREFOX.md](FIREFOX.md)). No Safari or mobile build.
 - **One extension link.** Multiple agent sessions share a bridge; multiple browsers/profiles require Reconnect. There is no simultaneous multi-browser fan-out.
 - **Page coverage.** `chrome://` pages, the Web Store, and some browser-internal surfaces cannot be scripted. Closed shadow roots and cross-origin frames generally need deep mode and frame refs.
 - **Automation detection.** Synthetic events can be detected; deep mode uses trusted CDP input but is still detectable. Canvas-only apps need coordinates or CDP.

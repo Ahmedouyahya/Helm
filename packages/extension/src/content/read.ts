@@ -4,6 +4,7 @@ import { capText, normalizeText } from "@helm/shared/text";
 import {
   accName,
   clean,
+  controls,
   cssPath,
   deepQueryAll,
   describe,
@@ -15,7 +16,7 @@ import {
   resolve,
   roleOf,
   type TargetArgs,
-  walk,
+  withText,
 } from "./dom.ts";
 import { attrsFor } from "./snapshot.ts";
 
@@ -28,7 +29,14 @@ function mainRoot(): { el: Element; source: string } {
   return { el: document.body ?? document.documentElement, source: "document body" };
 }
 
-export function read(a: TargetArgs & { maxChars?: number }): { text: string; source: string; url: string; title: string } {
+export function read(a: TargetArgs & { maxChars?: number }): {
+  text: string;
+  source: string;
+  url: string;
+  title: string;
+  /** the browser's PDF viewer: the document holds no text of the file */
+  pdf: boolean;
+} {
   let el: Element;
   let source: string;
   if (a.ref || a.selector) {
@@ -38,7 +46,13 @@ export function read(a: TargetArgs & { maxChars?: number }): { text: string; sou
   const raw = (el as HTMLElement).innerText ?? el.textContent ?? "";
   // redact password values that may appear in text (rare, but never echo them)
   const text = capText(normalizeText(raw), a.maxChars ?? READ_CAP);
-  return { text: text || "(no readable text)", source, url: location.href, title: document.title };
+  return {
+    text: text || "(no readable text)",
+    source,
+    url: location.href,
+    title: document.title,
+    pdf: document.contentType === "application/pdf",
+  };
 }
 
 export function find(a: { text: string; exact?: boolean; limit?: number }): { text: string; count: number } {
@@ -47,7 +61,8 @@ export function find(a: { text: string; exact?: boolean; limit?: number }): { te
   const seen = new Set<Element>();
   const out: string[] = [];
   let count = 0;
-  const consider = (el: Element, matched: string) => {
+  const hits: { el: Element; matched: string }[] = [];
+  const show = ({ el, matched }: { el: Element; matched: string }) => {
     const target =
       el.closest(
         "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[tabindex],label,h1,h2,h3,h4,h5,h6",
@@ -63,19 +78,30 @@ export function find(a: { text: string; exact?: boolean; limit?: number }): { te
       `[${ref}] ${role} "${clean(accName(target) || ctx, 60)}"${inViewport(target) ? "" : " (offscreen)"}${ctx && ctx !== accName(target) ? ` · …${ctx}…` : ""}`,
     );
   };
-  // text nodes (incl. shadow roots)
-  for (const el of walk(document.body ?? document)) {
-    for (const n of Array.from(el.childNodes)) {
+  const match = (s: string) => (a.exact ? s.toLowerCase() === want : s.toLowerCase().includes(want));
+  for (const el of withText(want)) {
+    for (let n = el.firstChild; n; n = n.nextSibling) {
       if (n.nodeType !== 3) continue;
-      const t = (n.textContent ?? "").trim();
+      const t = (n.nodeValue ?? "").trim();
       if (!t) continue;
-      const hit = a.exact ? t.toLowerCase() === want : t.toLowerCase().includes(want);
-      if (hit) consider(el, t);
+      if (match(t)) hits.push({ el, matched: t });
     }
-    // attribute-labelled controls (placeholder/aria-label/value)
-    if (isCandidate(el)) {
-      const n = accName(el).toLowerCase();
-      if (a.exact ? n === want : n.includes(want)) consider(el, accName(el));
+  }
+  // controls named by something else than their text (placeholder, aria-label, value)
+  const named = Array.from(controls(document.body ?? document))
+    .filter(isCandidate)
+    .map((el) => ({ el, matched: accName(el) }))
+    .filter((h) => match(h.matched));
+  // both lists are in page order: take whichever comes first
+  for (let i = 0, j = 0; i < hits.length || j < named.length; ) {
+    const [x, y] = [hits[i], named[j]];
+    const second = !x || (y && x.el !== y.el && Boolean(y.el.compareDocumentPosition(x.el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (second && y) {
+      show(y);
+      j++;
+    } else if (x) {
+      show(x);
+      i++;
     }
   }
   if (!count) return { text: `No visible text matches "${a.text}".`, count: 0 };
@@ -380,11 +406,11 @@ export function inspect(t: TargetArgs): { text: string; name: string } {
 
 // ───────── conditions ─────────
 
-function bodyText(): string {
+export function bodyText(): string {
   return (document.body?.innerText ?? document.documentElement.textContent ?? "").toLowerCase();
 }
 
-function urlMatches(pattern: string): boolean {
+export function urlMatches(pattern: string): boolean {
   const m = /^\/(.+)\/([a-z]*)$/.exec(pattern);
   if (m?.[1]) {
     try {
@@ -399,17 +425,6 @@ function urlMatches(pattern: string): boolean {
 /** Any element matching `selector` (shadow DOM included) is visible: one rule for wait_for and expect. */
 function anyVisible(selector: string): boolean {
   return deepQueryAll(selector).some((el) => isVisible(el));
-}
-
-export function check(c: { text?: string; textGone?: string; selector?: string; url?: string }): { met: boolean; why: string } {
-  if (c.url && !urlMatches(c.url)) return { met: false, why: `url is ${location.href}` };
-  if (c.selector && !anyVisible(c.selector)) return { met: false, why: `no visible ${c.selector}` };
-  if (c.text || c.textGone) {
-    const body = bodyText();
-    if (c.text && !body.includes(c.text.toLowerCase())) return { met: false, why: `"${c.text}" not on the page` };
-    if (c.textGone && body.includes(c.textGone.toLowerCase())) return { met: false, why: `"${c.textGone}" still on the page` };
-  }
-  return { met: true, why: "" };
 }
 
 export interface Assertion {

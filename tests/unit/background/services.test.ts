@@ -364,5 +364,10 @@ describe("browser detection", () => {
     });
     expect(browserInfo({ userAgent: "Mozilla Chrome/141.0", brave: {} }).label).toBe("Brave 141");
     expect(browserInfo({ userAgent: "x" }).label).toBe("Chromium");
+    expect(browserInfo({ userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0" })).toEqual({
+      label: "Firefox 160",
+      name: "Firefox",
+      version: "160",
+    });
   });
 });

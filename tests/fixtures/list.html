@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>Long list</title>
+<h1>Rows are drawn as they scroll into view</h1>
+<div id="box" style="height: 300px; overflow: auto"><div id="tall" style="position: relative; height: 200000px"></div></div>
+<p id="picked"></p>
+<script>
+  const box = document.getElementById("box");
+  const draw = () => {
+    const first = Math.floor(box.scrollTop / 20);
+    document.getElementById("tall").replaceChildren(
+      ...Array.from({ length: 18 }, (_, i) => {
+        const b = document.createElement("button");
+        b.textContent = `Row ${first + i}`;
+        b.style = `position: absolute; top: ${(first + i) * 20}px; height: 20px`;
+        b.onclick = () => (document.getElementById("picked").textContent = `picked ${first + i}`);
+        return b;
+      }),
+    );
+  };
+  box.addEventListener("scroll", draw);
+  draw();
+</script>

@@ -1,5 +1,7 @@
 import {
+  acceptsFirefox,
   encodeFrame,
+  extensionOrigin,
   isAllowedExtensionOrigin,
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
@@ -100,5 +102,34 @@ describe("origin pinning", () => {
     expect(isAllowedExtensionOrigin("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", [id])).toBe(false);
     expect(isAllowedExtensionOrigin(`chrome-extension://${id}.evil.com`, [id])).toBe(false);
     expect(isAllowedExtensionOrigin("null", [id])).toBe(false);
+  });
+
+  const uuid = "3f2b8c1e-0a4d-4c7e-9b6f-5d1e2a3b4c5d";
+  const firefox = `moz-extension://${uuid}`;
+  it("refuses Firefox unless it is turned on", () => {
+    expect(isAllowedExtensionOrigin(firefox, [id])).toBe(false);
+    expect(isAllowedExtensionOrigin(firefox, [id], true)).toBe(true);
+    expect(isAllowedExtensionOrigin(`chrome-extension://${id}`, [id], true)).toBe(true);
+  });
+  it("turning Firefox on lets in nothing but well-formed Firefox extension origins", () => {
+    for (const origin of [
+      undefined,
+      "null",
+      "https://evil.example",
+      "moz-extension://",
+      "moz-extension://evil.example",
+      `${firefox}.evil.example`,
+      `${firefox}/panel.html`,
+      `https://${uuid}`,
+      `chrome-extension://${uuid}`,
+      "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ])
+      expect(isAllowedExtensionOrigin(origin, [id], true), String(origin)).toBe(false);
+  });
+  it("pins one Firefox install by its UUID", () => {
+    expect(extensionOrigin(uuid)).toBe(firefox);
+    expect(isAllowedExtensionOrigin(firefox, [id, uuid])).toBe(true);
+    expect(isAllowedExtensionOrigin(firefox.replace("3f", "4f"), [id, uuid])).toBe(false);
+    expect([acceptsFirefox([id]), acceptsFirefox([id, uuid]), acceptsFirefox([id], true)]).toEqual([false, true, true]);
   });
 });

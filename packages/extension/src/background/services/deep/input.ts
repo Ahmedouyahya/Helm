@@ -19,6 +19,35 @@ function input(tabId: number, method: "Input.dispatchMouseEvent" | "Input.dispat
   return cdp(tabId, method, params);
 }
 
+/** A page on screen takes a move within a frame or two. */
+const MOVE_MS = 80;
+
+/**
+ * Move the mouse. A tab that is not on screen draws no frames, so Chromium holds the move back and answers
+ * after about 5 s; the next press lets it through at once. So wait only as long as a page on screen needs.
+ * Returns whether the page has had the move.
+ */
+async function move(tabId: number, params: object): Promise<boolean> {
+  const sent = input(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", ...params }).then(() => true);
+  sent.catch(() => {});
+  return Promise.race([sent, pause(tabId, MOVE_MS).then(() => false)]);
+}
+
+/** Hovers and drags are made of moves: when the first one is held back, the page counts as on screen until the rest is done. */
+async function moveThen(tabId: number, first: object, rest?: () => Promise<void>): Promise<void> {
+  const asleep = !(await move(tabId, first));
+  const awake = (enabled: boolean) => cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled });
+  try {
+    if (asleep) {
+      await awake(true);
+      await move(tabId, first);
+    }
+    await rest?.();
+  } finally {
+    if (asleep) await awake(false).catch(() => {});
+  }
+}
+
 export interface ClickOpts {
   button?: "left" | "right" | "middle";
   clickCount?: number;
@@ -40,12 +69,12 @@ export async function trustedClick(tabId: number, x: number, y: number, o: Click
       const p = i / steps;
       const bx = fromX + (x - fromX) * p + Math.sin(p * Math.PI) * (Math.random() * 8 - 4);
       const by = fromY + (y - fromY) * p + (Math.random() * 6 - 3);
-      await input(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: bx, y: by, modifiers });
+      await move(tabId, { x: bx, y: by, modifiers });
       await pause(tabId, 16 + Math.random() * 28);
     }
     await pause(tabId, 50 + Math.random() * 90);
   } else {
-    await input(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, modifiers });
+    await move(tabId, { x, y, modifiers });
   }
   for (let i = 1; i <= count; i++) {
     await input(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button, clickCount: i, modifiers });
@@ -56,19 +85,20 @@ export async function trustedClick(tabId: number, x: number, y: number, o: Click
 }
 
 export async function trustedMove(tabId: number, x: number, y: number): Promise<void> {
-  await input(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  await moveThen(tabId, { x, y });
 }
 
 export async function trustedDrag(tabId: number, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
-  await input(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
-  await input(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1 });
-  const steps = 8;
-  for (let i = 1; i <= steps; i++) {
-    const x = from.x + ((to.x - from.x) * i) / steps;
-    const y = from.y + ((to.y - from.y) * i) / steps;
-    await input(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
-  }
-  await input(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1 });
+  await moveThen(tabId, { x: from.x, y: from.y }, async () => {
+    await input(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: from.x, y: from.y, button: "left", clickCount: 1 });
+    const steps = 8;
+    for (let i = 1; i <= steps; i++) {
+      const x = from.x + ((to.x - from.x) * i) / steps;
+      const y = from.y + ((to.y - from.y) * i) / steps;
+      await move(tabId, { x, y, button: "left", buttons: 1 });
+    }
+    await input(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: to.x, y: to.y, button: "left", clickCount: 1 });
+  });
 }
 
 export async function trustedText(tabId: number, text: string, pace: "fast" | "natural" = "fast"): Promise<void> {

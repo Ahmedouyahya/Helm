@@ -27,7 +27,7 @@ Useful options:
 |---|---|
 | `--client <id>` | Set up only one agent: `claude-code`, `opencode`, `codex`, `gemini`, `antigravity`, `cursor`, `vscode`, `windsurf`, `zed`, `cline`, `claude-desktop`, or `print` to only print the entry. Several with commas. |
 | `--dry-run` | Show what would change in each config file, change nothing. Use it first if the user is careful about their configs. |
-| `--browser <name>` | `brave`, `chrome`, `edge`, `chromium` or `vivaldi`, when several are installed. |
+| `--browser <name>` | `brave`, `chrome`, `edge`, `chromium`, `vivaldi` or `firefox`, when several are installed. |
 | `--no-open` | Do not open the browser (for example on a headless machine). |
 | `--port <n>` | Another port than 8777. |
 
@@ -40,6 +40,14 @@ Tell the user exactly this, with the real path from the quickstart output:
 > In the browser tab that just opened (the extensions page):
 > 1. Turn on **Developer mode** (top right).
 > 2. Click **Load unpacked** and choose the folder `…/Helm/packages/extension/dist` (the path is on your clipboard).
+
+For Firefox (`--browser firefox`) tell them this instead:
+
+> In the Firefox tab that just opened (`about:debugging`):
+> 1. Click **Load Temporary Add-on**.
+> 2. Choose the file `…/Helm/packages/extension/dist-firefox/manifest.json` (the path is on your clipboard).
+>
+> Firefox forgets it when it closes; [FIREFOX.md](FIREFOX.md) shows how to keep it.
 
 Quickstart prints `✓ The extension is connected.` when it is done. To check later, without quickstart:
 

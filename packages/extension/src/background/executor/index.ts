@@ -17,8 +17,11 @@ import { documentsReady } from "../core/documents.ts";
 import { store } from "../core/store.ts";
 import { enforce } from "../policy/enforce.ts";
 import type { Capability } from "../policy/rules.ts";
+import type { Holder } from "../services/agent-tabs.ts";
+import { withEffects } from "../services/effects.ts";
 import { flowsReady } from "../services/flows.ts";
 import { guardCall } from "../services/guard.ts";
+import { forgetMiss } from "../services/memory.ts";
 import { getTab } from "../services/page.ts";
 import { scrubSecrets, secretsReady } from "../services/secrets.ts";
 import { defaultTab, syncOverlays } from "../services/tabs.ts";
@@ -133,7 +136,7 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
     let tabId = -1;
     let url: string | undefined;
     if (scopeOf(spec, args) === "tab") {
-      tabId = await resolveTab(spec, args, agent);
+      tabId = await resolveTab(spec, args, { agent, session: opts.session });
       call.tabId = tabId;
       // page-side paced work (natural typing) must stop too, not just the worker's wait for it
       signal.addEventListener("abort", () => void chrome.tabs.sendMessage(tabId, { helm: 1, op: "abort", args: {} }).catch(() => {}), {
@@ -146,14 +149,18 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
     }
 
     let guardNote = "";
+    let from = url;
     const caps = capsOf(spec, args);
     const runIt = async (): Promise<HandlerResult> => {
       if (tabId >= 0 && !spec.claim) await preflight(tabId, def, caps, opts.session, agent, signal);
       // an earlier call queued on this tab may have navigated it since this one was resolved
       if (tabId >= 0) url = (await chrome.tabs.get(tabId).catch(() => null))?.url ?? url;
+      from = url;
       // Helm guard (when on) looks at the call against the page it acts on, as it is now
       guardNote = await guardCall(name, args, { tabId, url, agent, activity, signal });
-      const out = await spec.run(args, makeCtx(name, tabId, url, agent, activity, opts, signal));
+      const out = await withEffects({ tool: name, tabId, agent, session: opts.session, url }, () =>
+        spec.run(args, makeCtx(name, tabId, url, agent, activity, opts, signal)),
+      );
       // the call may have navigated: the page it ended on is judged before its content goes back
       // (a call that closed its tab left no page to judge)
       const after = tabId >= 0 && !spec.claim ? await chrome.tabs.get(tabId).catch(() => null) : null;
@@ -166,12 +173,14 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
     // batch steps already hold their tab's turn
     const work = tabId >= 0 && opts.parent === undefined ? queue.run(tabId, signal, runIt) : runIt();
     const raw = await raceSignal(work, signal);
-    if (tabId >= 0) renewLease(tabId, opts.session, agent);
+    // a call that closed its tab or gave it back holds it no longer
+    if (tabId >= 0 && store.peek(tabId)?.lease) renewLease(tabId, opts.session, agent);
     const res = await finishResult(raw, {
       tool: name,
       args,
       tabId,
       url,
+      from,
       session: opts.session,
       parent: opts.parent,
       activityId: activity.id,
@@ -189,6 +198,11 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
     return res;
   } catch (e) {
     takeActedOn(activity.id);
+    if (e instanceof HelmError && e.code === "ELEMENT_NOT_FOUND" && call.tabId !== undefined)
+      void chrome.tabs.get(call.tabId).then(
+        (t) => forgetMiss(t, rawArgs.label),
+        () => {},
+      );
     const raw = signal.aborted ? toErrorShape(asHelmError(signal.reason)) : toErrorShape(e);
     // an error can quote what was typed or what the page shows: it gets the same scrub as a result
     const shape = { ...raw, message: scrubSecrets(raw.message), ...(raw.hint ? { hint: scrubSecrets(raw.hint) } : {}) };
@@ -197,6 +211,8 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
       status: cancelled ? "cancelled" : "error",
       // the live summary may say "Waiting for you…"; a finished call must not read as still running
       ...(phrase ? { summary: unfinished(phrase, cancelled) } : {}),
+      // only the page can say that a field is a password field, and this time it did not get to
+      ...(activity.tool === "browser_type" ? { args: masked(rawArgs) } : {}),
       duration: Date.now() - activity.started,
       error: shape,
     });
@@ -266,11 +282,15 @@ function guard(): void {
   if (store.paused) throw new HelmError("PAUSED", "Helm is paused by the user.");
 }
 
-async function resolveTab(spec: Spec<Record<string, unknown>>, args: Record<string, unknown>, agent: string): Promise<number> {
-  const tabId = typeof args.tabId === "number" ? args.tabId : (spec.tabOf?.(args) ?? (await defaultTab()));
+async function resolveTab(
+  spec: Spec<Record<string, unknown>>,
+  args: Record<string, unknown>,
+  by: Holder & { agent: string },
+): Promise<number> {
+  const tabId = typeof args.tabId === "number" ? args.tabId : (spec.tabOf?.(args) ?? (await defaultTab(by)));
   const tab = await getTab(tabId);
   // fail fast on a tab Helm may not drive, before waiting for its turn
-  if (!spec.claim) await enforce({ moment: "resolve", tabId, url: tab.url, agent });
+  if (!spec.claim) await enforce({ moment: "resolve", tabId, url: tab.url, agent: by.agent });
   return tabId;
 }
 

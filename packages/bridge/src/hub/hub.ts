@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
+  acceptsFirefox,
   type ExtToBridge,
   extensionOrigin,
   HelmError,
@@ -22,6 +23,7 @@ import {
 } from "@helm/shared";
 import { WebSocket } from "ws";
 import { log } from "../log.ts";
+import { runUpdate } from "../update.ts";
 import { SocketLink } from "./link.ts";
 import { PendingCalls } from "./pending.ts";
 import { PeerRelay } from "./relay.ts";
@@ -50,6 +52,8 @@ export interface HubOptions {
   allowedIds: string[];
   /** optional shared secret the extension must present (?token=) */
   token?: string;
+  /** accept any Firefox extension origin: Firefox makes it up per install, so it cannot be pinned in advance */
+  firefox?: boolean;
   /** how long a call waits for the extension to (re)connect before NOT_CONNECTED */
   connectGraceMs?: number;
   /** token file directory (tests) */
@@ -102,6 +106,7 @@ export class Hub extends EventEmitter implements ToolCaller {
   constructor(opts: HubOptions) {
     super();
     this.opts = {
+      firefox: false,
       runtimeDir: opts.runtimeDir ?? privateRuntimeDir(),
       host: HOST,
       connectGraceMs: CONNECT_GRACE_MS,
@@ -226,14 +231,14 @@ export class Hub extends EventEmitter implements ToolCaller {
       upgrade: (req, socket) => this.onUpgrade(req, socket),
     });
     this.writeTokenFile();
-    log.info(`listening on ws://${this.opts.host}:${this.opts.port}`, { allowed: this.opts.allowedIds });
+    log.info(`listening on ws://${this.opts.host}:${this.opts.port}`, { allowed: this.opts.allowedIds, firefox: this.opts.firefox });
     this.setMode("primary");
   }
 
   /** A minimal health endpoint for the extension's pre-connect probe and for humans. */
   private onHttp(req: IncomingMessage, res: ServerResponse): void {
     const origin = req.headers.origin;
-    if (origin && !isAllowedExtensionOrigin(origin, this.opts.allowedIds)) {
+    if (origin && !isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox)) {
       res.writeHead(403).end();
       return;
     }
@@ -244,15 +249,28 @@ export class Hub extends EventEmitter implements ToolCaller {
     const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store" };
     if (origin) headers["access-control-allow-origin"] = origin;
     res.writeHead(200, headers);
-    res.end(JSON.stringify({ name: "helm-bridge", version: VERSION, protocol: PROTOCOL_VERSION, extension: this.connected }));
+    res.end(
+      JSON.stringify({
+        name: "helm-bridge",
+        version: VERSION,
+        protocol: PROTOCOL_VERSION,
+        extension: this.connected,
+        browser: this.connected ? this.extension?.browser.name : undefined,
+        firefox: acceptsFirefox(this.opts.allowedIds, this.opts.firefox),
+      }),
+    );
   }
 
   private onUpgrade(req: IncomingMessage, socket: Duplex): ((ws: WebSocket) => void) | null {
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
     if (url.pathname === "/ext") {
-      if (!isAllowedExtensionOrigin(origin, this.opts.allowedIds))
-        return refuse(socket, 403, `origin ${origin ?? "(none)"} is not ${this.opts.allowedIds.map(extensionOrigin).join(", ")}`);
+      if (!isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox))
+        return refuse(
+          socket,
+          403,
+          `origin ${origin ?? "(none)"} is not ${this.opts.allowedIds.map(extensionOrigin).join(", ")}${origin?.startsWith("moz-extension:") ? " (start the bridge with HELM_FIREFOX=1 to accept Firefox)" : ""}`,
+        );
       if (this.opts.token && !safeEqual(url.searchParams.get("token") ?? "", this.opts.token)) return refuse(socket, 403, "bad HELM_TOKEN");
       return (ws) => this.onExtension(ws);
     }
@@ -285,6 +303,7 @@ export class Hub extends EventEmitter implements ToolCaller {
       if (!helloed) return;
       if (frame.type === "ping") link.send({ type: "pong", t: frame.t });
       else if (frame.type === "result") this.onResult(frame);
+      else if (frame.type === "update") void this.update(link, frame.id);
     });
     ws.on("close", () => {
       clearTimeout(helloTimer);
@@ -296,6 +315,13 @@ export class Hub extends EventEmitter implements ToolCaller {
       this.emit("extension", false);
     });
     ws.on("error", (e) => log.debug("extension socket error", { error: String(e) }));
+  }
+
+  /** The user (or their agent) asked in the browser for the newest Helm. */
+  private async update(link: SocketLink, id: string): Promise<void> {
+    link.send({ type: "updateState", id, state: "running", text: "" });
+    const r = await runUpdate().catch((e) => ({ ok: false, text: String((e as Error).message ?? e) }));
+    link.send({ type: "updateState", id, state: r.ok ? "done" : "failed", text: r.text });
   }
 
   private acceptExtension(link: SocketLink, hello: Extract<ExtToBridge, { type: "hello" }>): boolean {

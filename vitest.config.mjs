@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     include: ["tests/unit/**/*.test.ts", "tests/unit/**/*.test.tsx"],
     environment: "node",
+    globalSetup: ["tests/support/tmp.ts"],
     testTimeout: 10_000,
     env: { HELM_LOG_LEVEL: "silent" },
     coverage: {

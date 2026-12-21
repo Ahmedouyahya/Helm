@@ -1,12 +1,19 @@
-import { HelmError, isRiskyLabel, shortUrl, truncate } from "@helm/shared";
+import { base64Size, formatBytes, HelmError, isRiskyLabel, shortUrl, type ToolArgs, toErrorShape, truncate } from "@helm/shared";
+import type { Located } from "../../content/actions/pointer.ts";
+import type { OpResult } from "../../content/ops.ts";
 import { markSecret } from "../core/documents.ts";
-import { store } from "../core/store.ts";
+import { deepSupported } from "../core/firefox.ts";
+import { originOf, store } from "../core/store.ts";
+import { currentTab } from "../services/agent-tabs.ts";
 import { requestApproval } from "../services/approvals.ts";
+import { frameWith } from "../services/await.ts";
+import { readClipboard, writeClipboard } from "../services/clipboard.ts";
 import { trustedClick, trustedDrag, trustedKey, trustedMove, trustedText } from "../services/deep/input.ts";
-import { getTab, send } from "../services/page.ts";
+import { cancelDownload, downloadLine, listDownloads, outcome, save, waitForDownload } from "../services/downloads.ts";
+import { getTab, pageAfter, send, viewer } from "../services/page.ts";
 import { secretFor } from "../services/secrets.ts";
-import { act, ok, sleep, type Target, target, targetName, wantsTrusted } from "./common.ts";
-import { type Ctx, say, type ToolSpecs } from "./types.ts";
+import { act, aim, normalizeUrl, ok, type Target, target, targetName, wantsTrusted } from "./common.ts";
+import { byAction, type Ctx, say, type ToolSpecs } from "./types.ts";
 
 async function guardRisky(ctx: Ctx, frameId: number, t: Target, verb: string): Promise<void> {
   if (!store.settings.confirmRisky) return;
@@ -31,7 +38,7 @@ export const inputTools = {
     },
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t } = target(a);
+      const { frameId, t } = await aim(ctx, a);
       const hasTarget = Boolean(t.ref || t.selector || t.label);
       if (hasTarget) await guardRisky(ctx, frameId, t, "Click");
       const pace = a.pace ?? defaultPace();
@@ -40,23 +47,23 @@ export const inputTools = {
         let x = a.x ?? 0;
         let y = a.y ?? 0;
         let name = `${x},${y}`;
-        let step: { role: string; name: string } | undefined;
+        let step: Located["target"];
         if (hasTarget) {
           const loc = await send(ctx.tabId, frameId, "locate", { ...t, fx: "Click" });
           x = loc.x;
           y = loc.y;
           name = `${loc.role} "${truncate(loc.name, 50)}"`;
-          step = { role: loc.role, name: loc.name };
+          step = loc.target;
         } else await send(ctx.tabId, 0, "fx", { x, y, label: "Click" }).catch(() => {});
         await trustedClick(ctx.tabId, x, y, { button: a.button, clickCount: a.clickCount, modifiers: a.modifiers, pace });
-        const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step });
+        const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step, until: a.until });
         return ok(`Clicked ${name} (trusted${pace === "natural" ? ", natural pace" : ""}).\n${r.text}`, `Clicked ${name}`);
       }
       const r = await act(
         ctx,
         hasTarget ? "click" : "clickAt",
         { ...t, x: a.x, y: a.y, button: a.button, clickCount: a.clickCount, modifiers: a.modifiers, natural: pace === "natural" },
-        { frameId, snapshot: a.snapshot },
+        { frameId, snapshot: a.snapshot, until: a.until },
       );
       // the page left before it could describe what was clicked: name it as the call did
       return ok(r.text, r.data?.summary ?? (r.navigated ? `Clicked ${targetName(a) || "the page"} · page navigated` : undefined));
@@ -68,7 +75,7 @@ export const inputTools = {
     scope: "tab",
     caps: (a) => (a.secret !== undefined ? ["secret"] : []),
     async run(a, ctx) {
-      const { frameId, t } = target(a);
+      const { frameId, t } = await aim(ctx, a);
       if (a.submit) await guardRisky(ctx, frameId, t, "Submit");
       const pace = a.pace ?? defaultPace();
       // a secret is typed by name: its value goes to the page and nowhere else
@@ -80,13 +87,13 @@ export const inputTools = {
       // text cannot be scrubbed out of pixels: from here until this page is left, Helm takes no pictures of it
       if (hidden) markSecret(ctx.tabId, ctx.url);
       const trusted = await wantsTrusted(ctx, a.trusted, frameId);
-      if (trusted) {
-        const loc = await send(ctx.tabId, frameId, "typeFocus", { ...t, clear: a.clear !== false, ...secretSites });
+      const loc = trusted ? await send(ctx.tabId, frameId, "typeFocus", { ...t, clear: a.clear !== false, ...secretSites }) : null;
+      if (loc && !loc.whole) {
         // trusted keys go to whatever has focus: make sure the tab did not move on after the field was focused
         if (a.secret !== undefined) secretFor(a.secret, await typingUrls(ctx.tabId, frameId));
         await trustedText(ctx.tabId, text, pace);
         if (a.submit) await trustedKey(ctx.tabId, "Enter");
-        const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step: loc.target });
+        const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step: loc.target, until: a.until });
         const shown = hidden ? `the secret "${a.secret}"` : loc.sensitive ? "•••" : `"${truncate(text, 40)}"`;
         return {
           text: `Typed ${shown} into ${loc.role} "${truncate(loc.name, 40)}" (trusted${pace === "natural" ? ", natural pace" : ""})${a.submit ? " and pressed Enter" : ""}.\n${r.text}`,
@@ -106,9 +113,48 @@ export const inputTools = {
           ...(hidden ? { shownAs: `the secret "${a.secret}"` } : {}),
           ...secretSites,
         },
-        { frameId, snapshot: a.snapshot },
+        { frameId, snapshot: a.snapshot, until: a.until },
       );
       return { text: r.text, summary: r.data?.summary, safeArgs: r.data?.sensitive && !hidden ? { ...a, text: "•••" } : undefined };
+    },
+  },
+
+  browser_fill: {
+    describe: (a) => say(`Filling ${a.fields.length} field(s)`, `Filled ${a.fields.length} field(s)`),
+    redact: (a) => ({ ...a, fields: a.fields.map((f) => ({ ...f, ...(f.value === undefined ? {} : { value: "•••" }) })) }),
+    scope: "tab",
+    async run(a, ctx) {
+      const lines: string[] = [];
+      let last: Record<string, unknown> = {};
+      // every field is a call of its own: checked, recorded and stoppable like any other
+      for (const [i, f] of a.fields.entries()) {
+        const { value, secret, ...t } = f;
+        ctx.summary(`Filling ${i + 1} of ${a.fields.length}: ${targetName(f)}`);
+        try {
+          const at = await fieldOf(ctx, f);
+          last = t;
+          const note = await fillOne(ctx, { ...t, snapshot: false }, at, value, secret);
+          lines.push(`${i + 1}. ✓ ${at.role} "${truncate(at.name, 50)}"${note}`);
+        } catch (e) {
+          if (ctx.signal.aborted) throw e;
+          const shape = toErrorShape(e);
+          lines.push(`${i + 1}. ✗ ${targetName(f)}: ${shape.message}`);
+          throw new HelmError(
+            shape.code,
+            `Stopped at field ${i + 1} of ${a.fields.length}:\n${lines.join("\n")}`,
+            `${shape.hint ?? "Correct this field."} The fields before it are filled: call again with the rest only.`,
+          );
+        }
+      }
+      if (a.submit) {
+        const after = { snapshot: a.snapshot ?? true, ...(a.until ? { until: a.until } : {}) };
+        const r = await (typeof a.submit === "string"
+          ? ctx.run("browser_click", { label: a.submit, ...after })
+          : ctx.run("browser_press", { ...last, key: "Enter", ...after }));
+        return ok(`${lines.join("\n")}\n${r.text}`, `Filled ${a.fields.length} field(s) and submitted`);
+      }
+      const page = a.snapshot === false ? "" : `\n\n${await pageAfter(ctx.tabId, viewer(ctx), a.snapshot === "full")}`;
+      return ok(`${lines.join("\n")}${page}`);
     },
   },
 
@@ -116,19 +162,19 @@ export const inputTools = {
     describe: (a) => say(`Pressing ${a.key}`, `Pressed ${a.key}`),
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t } = target({ ref: a.ref });
+      const { frameId, t } = await aim(ctx, a);
       const trusted = await wantsTrusted(ctx, a.trusted, frameId);
       if (trusted) {
-        if (t.ref) await send(ctx.tabId, frameId, "focus", t);
+        const on = t.ref || t.selector || t.label ? (await send(ctx.tabId, frameId, "focus", t)).target : undefined;
         for (let i = 0; i < (a.repeat ?? 1); i++) await trustedKey(ctx.tabId, a.key);
-        const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step: { role: "key", name: a.key } });
+        const r = await act(ctx, "idle", {}, { snapshot: a.snapshot, step: { role: "key", name: a.key }, on, until: a.until });
         return ok(`Pressed ${a.key}${(a.repeat ?? 1) > 1 ? ` ×${a.repeat}` : ""} (trusted).\n${r.text}`, `Pressed ${a.key}`);
       }
       const r = await act(
         ctx,
         "press",
         { key: a.key, ...t, repeat: a.repeat },
-        { frameId, snapshot: a.snapshot, step: { role: "key", name: a.key } },
+        { frameId, snapshot: a.snapshot, step: { role: "key", name: a.key }, until: a.until },
       );
       return ok(r.text, r.data?.summary);
     },
@@ -136,17 +182,17 @@ export const inputTools = {
 
   browser_scroll: {
     describe: (a) => {
-      const what = a.to ? `to ${a.to}` : a.ref && !a.direction ? `to ${a.ref}` : (a.direction ?? "down");
+      const what = a.to ? `to ${a.to}` : targetName(a) && !a.direction ? `to ${targetName(a)}` : (a.direction ?? "down");
       return say(`Scrolling ${what}`, `Scrolled ${what}`);
     },
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t } = target({ ref: a.ref });
+      const { frameId, t } = target(a);
       const c = a.container ? target({ ref: a.container }) : null;
       const r = await act(
         ctx,
         "scroll",
-        { direction: a.direction, amount: a.amount, to: a.to, ref: t.ref, container: c?.t.ref },
+        { direction: a.direction, amount: a.amount, to: a.to, ...t, container: c?.t.ref },
         { frameId: c?.frameId ?? frameId, snapshot: a.snapshot },
       );
       return ok(r.text, r.data?.summary);
@@ -157,7 +203,7 @@ export const inputTools = {
     describe: (a) => say(`Hovering ${targetName(a)}`, `Hovered ${targetName(a)}`),
     scope: "tab",
     async run(a, ctx) {
-      const { frameId, t } = target(a);
+      const { frameId, t } = await aim(ctx, a);
       if (await wantsTrusted(ctx, a.trusted, frameId)) {
         const loc = await send(ctx.tabId, frameId, "locate", { ...t, fx: "Hover" });
         await trustedMove(ctx.tabId, loc.x, loc.y);
@@ -165,8 +211,7 @@ export const inputTools = {
         return ok(`Hovered ${loc.role} "${truncate(loc.name, 50)}" (trusted).\n${r.text}`, `Hovered "${truncate(loc.name, 40)}"`);
       }
       const r = await act(ctx, "hover", t, { frameId, snapshot: a.snapshot });
-      const note =
-        "Note: synthetic hover runs mouse event handlers but cannot trigger CSS :hover; if a hover menu did not open, retry with trusted:true (deep mode).";
+      const note = `Note: synthetic hover runs mouse event handlers but cannot trigger CSS :hover${deepSupported() ? "; if a hover menu did not open, retry with trusted:true (deep mode)" : ""}.`;
       const [head, ...rest] = r.text.split("\n");
       return ok([head, note, ...rest].join("\n"), r.data?.summary);
     },
@@ -177,7 +222,7 @@ export const inputTools = {
     scope: "tab",
     async run(a, ctx) {
       const { frameId, t } = target(a);
-      const r = await act(ctx, "select", { ...t, values: a.values }, { frameId, snapshot: a.snapshot });
+      const r = await act(ctx, "select", { ...t, values: a.values }, { frameId, snapshot: a.snapshot, until: a.until });
       return ok(r.text, r.data?.summary);
     },
   },
@@ -224,13 +269,18 @@ export const inputTools = {
 
   browser_upload: {
     describe: (a) => say(`Uploading to ${targetName(a)}`, `Uploaded to ${targetName(a)}`),
-    redact: (a) => ({ ...a, files: a.files?.map((f) => ({ name: f.name, bytes: Math.round((f.base64.length * 3) / 4) })) }),
+    redact: (a) => ({ ...a, files: a.files?.map((f) => ({ name: f.name, bytes: base64Size(f.base64) })) }),
     scope: "tab",
     async run(a, ctx) {
       const { frameId, t } = target(a);
       const files = a.files ?? [];
-      const r = await act(ctx, "upload", { ...t, files }, { frameId, snapshot: a.snapshot, timeoutMs: 30_000 });
-      return ok(r.text, r.data?.summary);
+      await mayUpload(files, frameId, ctx);
+      const r = await act(ctx, "upload", { ...t, files }, { frameId, snapshot: a.snapshot, timeoutMs: 60_000 });
+      if (r.data) return ok(r.text, r.data.summary?.split("\n")[0]);
+      // the page left before it could answer: it did so with the files only if they were attached first
+      const names = files.map((f) => f.name).join(", ");
+      if (r.said) return ok(`Attached ${names}, and the page moved on.\n${r.text}`, `Uploaded ${truncate(names, 60)}`);
+      return ok(`Nothing was attached: the click went to another page. Upload there.\n${r.text}`, "Went to another page, nothing attached");
     },
   },
 
@@ -240,84 +290,70 @@ export const inputTools = {
     redact: (a) => (a.text === undefined ? a : { ...a, text: `${a.text.length} chars` }),
     scope: "none",
     async run(a) {
-      await ensureOffscreen();
       if (a.action === "write") {
         if (a.text === undefined) throw new HelmError("INVALID_ARGS", "write needs text.");
-        const r = (await chrome.runtime.sendMessage({ helmOffscreen: 1, op: "write", text: a.text })) as { ok: boolean; error?: string };
-        if (!r?.ok) throw new HelmError("UNSUPPORTED", `Clipboard write failed: ${r?.error ?? "unknown"}`);
+        await writeClipboard(a.text);
         return ok(`Copied ${a.text.length} chars to the clipboard.`, "Wrote to the clipboard");
       }
-      const r = (await chrome.runtime.sendMessage({ helmOffscreen: 1, op: "read" })) as { ok: boolean; text?: string; error?: string };
-      if (!r?.ok) throw new HelmError("UNSUPPORTED", `Clipboard read failed: ${r?.error ?? "unknown"}`);
-      return ok(
-        r.text ? `Clipboard (${r.text.length} chars):\n${r.text}` : "The clipboard is empty (or holds no text).",
-        "Read the clipboard",
-      );
+      const text = await readClipboard();
+      return ok(text ? `Clipboard (${text.length} chars):\n${text}` : "The clipboard is empty (or holds no text).", "Read the clipboard");
     },
   },
 
   browser_download: {
     describe: (a) =>
-      a.action === "save"
-        ? say(`Saving ${shortUrl(a.url ?? "")}`, `Saved ${shortUrl(a.url ?? "")}`)
-        : a.action === "wait"
-          ? say("Waiting for a download", "Waited for a download")
-          : say("Listing downloads", "Listed downloads"),
+      byAction(a.action, {
+        list: ["Listing downloads", "Listed downloads"],
+        wait: ["Waiting for a download", "Waited for a download"],
+        save: [`Saving ${shortUrl(a.url ?? "")}`, `Saved ${shortUrl(a.url ?? "")}`],
+        cancel: ["Cancelling a download", "Cancelled a download"],
+      }),
     scope: "none",
     async run(a, ctx) {
-      const fmt = (d: chrome.downloads.DownloadItem) =>
-        `[${d.id}] ${d.state}${d.error ? ` (${d.error})` : ""} · ${d.filename || "(pending)"} · ${shortUrl(d.finalUrl || d.url, 70)} · ${d.totalBytes > 0 ? `${Math.round(d.totalBytes / 1024)} KB` : "?"}`;
-      if (a.action === "list") {
-        const items = await chrome.downloads.search({ limit: 20, orderBy: ["-startTime"] });
-        return ok(items.length ? items.map(fmt).join("\n") : "No downloads yet.");
-      }
-      let id = a.id;
-      if (a.action === "save") {
-        if (!a.url) throw new HelmError("INVALID_ARGS", "save needs url.");
-        id = await chrome.downloads.download({ url: a.url, filename: a.filename, conflictAction: "uniquify", saveAs: false });
-      }
+      if (a.action === "list") return ok(await listDownloads(ctx));
+      if (a.action === "cancel") return ok(downloadLine(await cancelDownload(a.id as number, ctx)));
       const timeout = a.timeoutMs ?? 60_000;
-      const startedAfter = Date.now();
-      const deadline = Date.now() + timeout;
-      for (;;) {
-        let item: chrome.downloads.DownloadItem | undefined;
-        if (id !== undefined) [item] = await chrome.downloads.search({ id });
-        else {
-          const [latest] = await chrome.downloads.search({
-            limit: 1,
-            orderBy: ["-startTime"],
-            startedAfter: new Date(startedAfter - 1000).toISOString(),
-          });
-          item = latest;
-          if (item) id = item.id;
-        }
-        if (item && item.state !== "in_progress") {
-          if (item.state === "interrupted") throw new HelmError("NAVIGATION_FAILED", `Download ${item.id} failed: ${item.error}`);
-          return ok(`Download complete:\n${fmt(item)}`, `Downloaded ${item.filename.split("/").pop()}`);
-        }
-        if (Date.now() > deadline) throw new HelmError("TIMEOUT", item ? `Download still running:\n${fmt(item)}` : "No download started.");
-        await sleep(250, ctx.signal);
-      }
+      const id = a.action === "save" ? (await save(await fileUrl(a.url as string, ctx), a.filename, ctx, ctx.signal)).id : a.id;
+      const d = await waitForDownload(id, timeout, ctx, ctx.signal, ctx.summary);
+      return ok(outcome(d), `Downloaded ${truncate(d.name, 60)}`);
     },
   },
 } satisfies ToolSpecs;
 
-let offscreenReady: Promise<void> | null = null;
-async function ensureOffscreen(): Promise<void> {
-  if (!chrome.offscreen) throw new HelmError("UNSUPPORTED", "Clipboard access needs the offscreen API (Chrome 109+).");
-  offscreenReady ??= (async () => {
-    const has = await chrome.offscreen.hasDocument?.().catch(() => false);
-    if (!has)
-      await chrome.offscreen.createDocument({
-        url: "offscreen.html",
-        reasons: [chrome.offscreen.Reason.CLIPBOARD],
-        justification: "Read/write the clipboard for the agent's browser_clipboard tool",
-      });
-  })().catch((e) => {
-    offscreenReady = null;
-    if (!/single offscreen/i.test(String(e))) throw e;
+/** The address of a file: links in a snapshot are given without their host, so those belong to the current page. */
+async function fileUrl(url: string, ctx: Ctx): Promise<string> {
+  if (/^(data|blob):/i.test(url)) return url;
+  if (!/^[/?.]/.test(url)) return normalizeUrl(url);
+  const tab = currentTab(ctx);
+  const t = tab === undefined ? undefined : await getTab(tab);
+  // a tab that is still opening has only the address it is going to
+  const base = [t?.url, t?.pendingUrl].find((u) => /^https?:/.test(u ?? ""));
+  if (!base) throw new HelmError("INVALID_ARGS", `Give the whole address, not ${url}: no page is open to complete it from.`);
+  return new URL(url, base).href;
+}
+
+/** The user's rule about files that leave this computer. The card names each file and where it goes. */
+async function mayUpload(files: { name: string; base64: string }[], frameId: number, ctx: Ctx): Promise<void> {
+  const rule = store.settings.uploads;
+  if (rule === "allow") return;
+  if (rule === "never")
+    throw new HelmError(
+      "DENIED",
+      "The user does not allow the agent to upload files.",
+      "Ask the user to attach the file themselves. Only they can change this, in the Helm panel under Settings.",
+    );
+  const where = async () => (await typingUrls(ctx.tabId, frameId)).map((u) => originOf(u)).filter((o) => o !== null);
+  const before = await where();
+  const list = files.map((f) => `${truncate(f.name, 60)} (${formatBytes(base64Size(f.base64))})`);
+  ctx.summary("Waiting for you to allow an upload");
+  const answer = await requestApproval("upload", ctx.tabId, {
+    agent: ctx.agent,
+    signal: ctx.signal,
+    reason: `Send ${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""} to ${shortUrl(before.at(-1) ?? "this page")}.`,
   });
-  return offscreenReady;
+  if (answer === "deny") throw new HelmError("DENIED", "The user did not allow this upload.");
+  if ((await where()).join() !== before.join())
+    throw new HelmError("DENIED", "The page went to another site while the user was deciding, so nothing was sent.");
 }
 
 /** The pages a typed value reaches: the tab, and the frame when the field is inside one. */
@@ -325,4 +361,50 @@ async function typingUrls(tabId: number, frameId: number): Promise<(string | und
   const urls = [(await getTab(tabId)).url];
   if (frameId !== 0) urls.push((await chrome.webNavigation.getFrame({ tabId, frameId }).catch(() => null))?.url);
   return urls;
+}
+
+type FieldAt = OpResult<"field">;
+type Field = ToolArgs<"browser_fill">["fields"][number];
+
+async function fieldOf(ctx: Ctx, f: Field): Promise<FieldAt> {
+  const { frameId, t } = target(f);
+  try {
+    return await send(ctx.tabId, frameId, "field", t, 5000);
+  } catch (e) {
+    if (!(e instanceof HelmError) || e.code !== "ELEMENT_NOT_FOUND" || f.ref) throw e;
+    const frame = await frameWith(ctx.tabId, { label: f.label, near: f.near, selector: f.selector }, 0, ctx.signal);
+    if (!frame) throw e;
+    return send(ctx.tabId, frame, "field", t, 5000);
+  }
+}
+
+/** Set one field the way its kind is set. Returns what to add to its line. */
+async function fillOne(
+  ctx: Ctx,
+  t: Record<string, unknown>,
+  at: FieldAt,
+  value: Field["value"],
+  secret: string | undefined,
+): Promise<string> {
+  if (secret !== undefined) {
+    await ctx.run("browser_type", { ...t, secret });
+    return ` = the secret "${secret}"`;
+  }
+  if (at.kind === "file") throw new HelmError("INVALID_ARGS", "This field takes a file.", "Use browser_upload for it.");
+  if (at.kind === "toggle") {
+    const want = typeof value === "boolean" ? value : /^(true|on|yes|1|checked)$/i.test(String(value));
+    if (at.on === want) return ` already ${want ? "on" : "off"}`;
+    if (!want && at.role === "radio")
+      throw new HelmError("INVALID_ARGS", "A radio button cannot be turned off.", "Turn on another one of its group instead.");
+    await ctx.run("browser_click", t);
+    return want ? " turned on" : " turned off";
+  }
+  const values = Array.isArray(value) ? value : [String(value)];
+  if (at.kind === "choice") {
+    await ctx.run("browser_select", { ...t, values });
+    return "";
+  }
+  if (typeof value === "boolean") throw new HelmError("INVALID_ARGS", `This is a ${at.role}, which takes text, not ${value}.`);
+  await ctx.run("browser_type", { ...t, text: values.join(", ") });
+  return at.role === "combobox" ? " (if it opened a list of suggestions, pick one)" : "";
 }

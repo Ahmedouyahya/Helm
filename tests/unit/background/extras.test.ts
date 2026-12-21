@@ -207,7 +207,7 @@ describe("update check", () => {
     answer({ "releases/latest": [200, { tag_name: "v9.0.0", html_url: "https://github.com/x/y/releases/tag/v9.0.0" }] });
     const u = await update.checkUpdate();
     expect(u).toMatchObject({ latest: "9.0.0", newer: true });
-    expect(update.updateText(u)).toMatch(/Helm 9\.0\.0 is available[\s\S]*npm run update[\s\S]*browser_update/);
+    expect(update.updateText(u)).toMatch(/Helm 9\.0\.0 is available[\s\S]*browser_update \{action:"install"\}[\s\S]*npm run update/);
   });
 
   it("falls back to the main branch before the first release, and says so when up to date", async () => {

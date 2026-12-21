@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>Big</title>
+<h1>Twelve thousand rows</h1>
+<table><tbody id="rows"></tbody></table>
+<script>
+  let html = "";
+  for (let i = 0; i < 12000; i++) html += `<tr><td>Row ${i}</td><td><a href="#r${i}">Open ${i}</a></td><td><button>Edit ${i}</button></td></tr>`;
+  document.getElementById("rows").innerHTML = html;
+</script>

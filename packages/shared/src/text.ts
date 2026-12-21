@@ -43,6 +43,18 @@ export const DEFAULT_SENSITIVE_SITES = [
   "myaccount.google.com",
 ];
 
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
+}
+
+/** How many bytes a base64 string stands for. */
+export function base64Size(b64: string): number {
+  return Math.floor((b64.length * 3) / 4) - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+}
+
 /** Short human summary of a URL for the activity feed. */
 export function shortUrl(u: string, max = 60): string {
   try {

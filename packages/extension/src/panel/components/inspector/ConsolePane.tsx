@@ -1,6 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useTabData } from "../../hooks/useTabData.ts";
+import { t } from "../../i18n/index.ts";
 import { req } from "../../lib/rpc.ts";
 import { cx, IconButton } from "../ui.tsx";
 import { FilterBar, PaneEmpty, useActiveTabId } from "./common.tsx";
@@ -24,26 +25,26 @@ export function ConsolePane() {
   const rows = list
     .filter((e) => (level === "all" || e.level === level) && (!q || e.text.toLowerCase().includes(q.toLowerCase())))
     .slice(-300);
-  if (tabId === undefined) return <PaneEmpty text="Focus a tab to see its console." />;
+  if (tabId === undefined) return <PaneEmpty text={t("insp.consoleTab")} />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <FilterBar value={q} onChange={setQ} placeholder="Filter messages…">
+      <FilterBar value={q} onChange={setQ} placeholder={t("insp.filterMsg")}>
         <select
           value={level}
           onChange={(e) => setLevel(e.target.value)}
-          aria-label="Level"
+          aria-label={t("insp.level")}
           className="h-7 rounded-[8px] border hairline bg-surface px-1.5 text-[11.5px] text-fg outline-none"
         >
           {["all", "error", "warn", "info", "log", "debug"].map((l) => (
             <option key={l}>{l}</option>
           ))}
         </select>
-        <IconButton label="Refresh" className="size-7" onClick={() => void load()}>
+        <IconButton label={t("common.refresh")} className="size-7" onClick={() => void load()}>
           <RefreshCw className="size-3.5" />
         </IconButton>
       </FilterBar>
       {!rows.length ? (
-        <PaneEmpty text="No console output captured. Helm records logs on tabs it drives, from the moment it attaches." />
+        <PaneEmpty text={t("insp.noConsole")} />
       ) : (
         <ol className="mono min-h-0 flex-1 overflow-y-auto px-3 pb-3">
           {rows.map((e, i) => (

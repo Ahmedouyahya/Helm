@@ -2,6 +2,7 @@ import { Circle, Copy, Trash2, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { NetEntry } from "../../../common/types.ts";
+import { t as tr } from "../../i18n/index.ts";
 import { copy } from "../../lib/clipboard.ts";
 import { req } from "../../lib/rpc.ts";
 import { useStore } from "../../store.ts";
@@ -45,11 +46,11 @@ export function NetworkPane() {
         : all
     ).slice(-300);
   }, [net, q]);
-  if (tabId === undefined) return <PaneEmpty text="Focus a tab to inspect its network." />;
+  if (tabId === undefined) return <PaneEmpty text={tr("insp.netTab")} />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <FilterBar value={q} onChange={setQ} placeholder="Filter URL, type, status (4xx)…">
-        <Tip label={capturing ? "Stop recording" : "Record network for this tab"}>
+      <FilterBar value={q} onChange={setQ} placeholder={tr("insp.filterNet")}>
+        <Tip label={capturing ? tr("insp.recStop") : tr("insp.recNet")}>
           <button
             type="button"
             onClick={() => void req({ cmd: "netCapture", tabId, enable: !capturing })}
@@ -57,13 +58,13 @@ export function NetworkPane() {
               "grid size-7 place-items-center rounded-[8px] border hairline",
               capturing ? "bg-bad/12 text-bad" : "bg-surface text-muted hover:text-fg",
             )}
-            aria-label={capturing ? "Stop recording" : "Record"}
+            aria-label={capturing ? tr("insp.recStop") : tr("insp.record")}
           >
             <Circle className={cx("size-3", capturing && "breathe fill-current")} />
           </button>
         </Tip>
         <IconButton
-          label="Clear"
+          label={tr("insp.clear")}
           className="size-7"
           onClick={() => void req({ cmd: "netClear", tabId }).then(() => useStore.setState({ net: new Map() }))}
         >
@@ -71,21 +72,15 @@ export function NetworkPane() {
         </IconButton>
       </FilterBar>
       {!rows.length ? (
-        <PaneEmpty
-          text={
-            capturing
-              ? "Recording… requests appear here as the page loads."
-              : "Press record (or let the agent call browser_network) to capture requests."
-          }
-        />
+        <PaneEmpty text={capturing ? tr("insp.recOn") : tr("insp.recOff")} />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
           <table className="w-full table-fixed text-[11.5px]">
             <thead className="sticky top-0 bg-ink text-start text-[11px] text-faint">
               <tr>
-                <th className="w-[46px] py-1 font-semibold">Status</th>
-                <th className="py-1 font-semibold">Request</th>
-                <th className="w-[52px] py-1 text-end font-semibold">Time</th>
+                <th className="w-[46px] py-1 font-semibold">{tr("insp.status")}</th>
+                <th className="py-1 font-semibold">{tr("insp.request")}</th>
+                <th className="w-[52px] py-1 text-end font-semibold">{tr("insp.time")}</th>
               </tr>
             </thead>
             <tbody>
@@ -147,16 +142,16 @@ export function NetDetail({ e, onClose }: { e: NetEntry; onClose: () => void }) 
             {e.size ? `· ${(e.size / 1024).toFixed(1)} KB` : ""} {e.mocked ? `· ${e.mocked}` : ""}
           </div>
         </div>
-        <IconButton label="Copy URL" className="size-7" onClick={() => void copy(e.url, "URL copied")}>
+        <IconButton label={tr("insp.copyUrl")} className="size-7" onClick={() => void copy(e.url, tr("insp.urlCopied"))}>
           <Copy className="size-3.5" />
         </IconButton>
-        <IconButton label="Close" className="size-7" onClick={onClose}>
+        <IconButton label={tr("common.close")} className="size-7" onClick={onClose}>
           <X className="size-3.5" />
         </IconButton>
       </div>
-      <Pre label="Request headers" text={hdr(e.requestHeaders)} />
-      {e.postData && <Pre label="Request body" text={e.postData} />}
-      <Pre label="Response headers" text={hdr(e.responseHeaders)} />
+      <Pre label={tr("insp.reqHeaders")} text={hdr(e.requestHeaders)} />
+      {e.postData && <Pre label={tr("insp.reqBody")} text={e.postData} />}
+      <Pre label={tr("insp.resHeaders")} text={hdr(e.responseHeaders)} />
     </motion.div>
   );
 }

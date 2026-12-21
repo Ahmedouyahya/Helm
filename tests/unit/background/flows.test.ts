@@ -5,6 +5,9 @@ const bg = await loadBackground();
 const { store } = bg;
 const flows = await import("../../../packages/extension/src/background/services/flows.ts");
 await flows.flowsReady;
+for (const id of [201, 202, 301, 401, 501, 601]) bg.fake.addTab({ id, url: id === 301 ? "https://bank.test/" : "https://shop.test/cart" });
+// every target is there at once
+bg.fake.respond(async () => ({ ok: true, data: true }));
 
 /** A run context that records the calls a replay makes, and fails the ones `fail` names. */
 function ctx(tabId: number, fail: (tool: string, args: Record<string, unknown>) => boolean = () => false) {
@@ -128,7 +131,7 @@ describe("flows: save, run, hand off, resume", () => {
     });
     const { c, calls } = ctx(301);
     await flows.runFlow("Sign in", c, { password: "pw" });
-    expect(calls[0]?.args.text).toBe("pw");
+    expect(calls.find((x) => x.tool === "browser_type")?.args.text).toBe("pw");
   });
 
   it("forgets a closed tab's recording and paused runs", async () => {
@@ -139,5 +142,89 @@ describe("flows: save, run, hand off, resume", () => {
     flows.forgetFlowTab(401);
     expect(store.flowPaused.some((p) => p.tabId === 401)).toBe(false);
     expect(await flows.deleteFlow("Hand first")).toBe(true);
+  });
+});
+
+const url = "https://shop.test/cart";
+const target = (name: string, more: object = {}) => ({ role: "button", name, ...more });
+
+describe("flows: which element a step means", () => {
+  it("keeps the row of a button whose name is shared, and a selector when it has no name", () => {
+    const del = flows.toStep("browser_click", { ref: "e3" }, undefined, target("Delete", { label: "Delete", near: "Order 43" }) as never);
+    expect(del).toMatchObject({ args: { label: "Delete", near: "Order 43" }, say: 'Click "Delete" near "Order 43"' });
+    const icon = flows.toStep("browser_click", { ref: "e3" }, undefined, { role: "button", name: "", selector: "#gear" } as never);
+    expect(icon?.args).toEqual({ selector: "#gear" });
+  });
+});
+
+describe("flows: the user's own recording", () => {
+  const record = async (name: string, steps: Parameters<typeof flows.onUserStep>[1][], tab = 501) => {
+    await flows.startRecording(tab, "you", "panel");
+    for (const s of steps) flows.onUserStep(tab, s);
+    return flows.stopRecording("panel", name, undefined, true);
+  };
+  const field = { role: "textbox", name: "Search", label: "Search" };
+
+  it("makes typing and Enter one step, and keeps a password out", async () => {
+    const f = await record("mine", [
+      { kind: "type", ...field, value: "shoes" },
+      { kind: "press", key: "Enter", ...field },
+      { kind: "type", role: "textbox", name: "Password", label: "Password", sensitive: true },
+      { kind: "select", role: "listbox", name: "Colors", label: "Colors", values: ["Red", "Blue"] },
+    ] as never);
+    expect(f?.steps.map((s) => ("tool" in s ? [s.tool, s.args] : s))).toEqual([
+      ["browser_type", { label: "Search", text: "shoes", submit: true }],
+      ["browser_type", { label: "Password", text: "{{password}}" }],
+      ["browser_select", { label: "Colors", values: ["Red", "Blue"] }],
+    ]);
+    expect(f?.vars).toEqual(["password"]);
+  });
+
+  it("undoes the last step, and throws a recording away without saving", async () => {
+    await flows.startRecording(501, "you", "panel");
+    flows.onUserStep(501, { kind: "click", ...target("One", { label: "One" }) } as never);
+    flows.onUserStep(501, { kind: "click", ...target("Two", { label: "Two" }) } as never);
+    flows.undoStep("panel");
+    expect(store.flowRecording?.says).toEqual(['Click "One"']);
+    const before = flows.listFlows().length;
+    await flows.stopRecording("panel", undefined, undefined, false);
+    expect(flows.listFlows()).toHaveLength(before);
+    expect(store.flowRecording).toBeNull();
+  });
+});
+
+describe("flows: runs", () => {
+  it("runs once per set of values, and checks every set before the first", async () => {
+    for (const s of ["#q"]) observe(601, "browser_type", { selector: s, text: "x" });
+    await flows.saveLast(601, url, "lookup", 1);
+    const f = flows.listFlows().find((x) => x.name === "lookup");
+    if (!f || !("args" in (f.steps[0] as object))) throw new Error("not saved");
+    (f.steps[0] as { args: Record<string, unknown> }).args.text = "{{q}}";
+    f.vars = ["q"];
+    const { c, calls } = ctx(601);
+    const r = await flows.runEach("lookup", c, { sets: [{ q: "a" }, { q: "b" }], done: 0, total: 2 });
+    expect(r.text).toContain("done 2 times");
+    // each run after the first starts over on the flow's own page
+    expect(calls.map((x) => x.args.text ?? x.args.url)).toEqual(["a", url, "b"]);
+    const second = ctx(601);
+    await expect(flows.runEach("lookup", second.c, { sets: [{ q: "a" }, {} as never], done: 0, total: 2 })).rejects.toThrow("Set 2 of 2");
+    expect(second.calls).toEqual([]);
+  });
+
+  it("tells the runs of a list apart without printing a password", async () => {
+    const { c } = ctx(601);
+    const r = await flows.runEach("lookup", c, { sets: [{ q: "ada", password: "hunter2" }], done: 0, total: 1 });
+    expect(r.text).toContain("✓ ada");
+    expect(r.text).not.toContain("hunter2");
+  });
+
+  it("edits a saved flow: name, steps, and what may be missing", async () => {
+    for (const s of ["#a", "#b"]) observe(202, "browser_click", { selector: s });
+    await flows.saveLast(202, url, "edit me", 2);
+    await flows.editFlow("edit me", { rename: "edited", optional: 0 });
+    await flows.editFlow("edited", { removeStep: 1 });
+    expect(flows.listFlows().find((f) => f.name === "edited")?.steps).toMatchObject([{ args: { selector: "#a" }, optional: true }]);
+    await expect(flows.editFlow("edited", { removeStep: 0 })).rejects.toThrow();
+    await expect(flows.editFlow("edited", { rename: "lookup" })).rejects.toThrow();
   });
 });

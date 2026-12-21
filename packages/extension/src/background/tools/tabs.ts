@@ -1,22 +1,82 @@
 import { HelmError, shortUrl, truncate } from "@helm/shared";
+import { isScriptable } from "../../common/scriptable.ts";
+import type { ApprovalDecision } from "../../common/types.ts";
+import { OPEN_LOAD_TIMEOUT_MS, TABS_NUDGE } from "../core/config.ts";
 import { inheritDocs } from "../core/documents.ts";
+import { deepSupported, NO_DEEP, NO_DEEP_HINT } from "../core/firefox.ts";
 import { originOf, siteOf, store } from "../core/store.ts";
 import { enforce } from "../policy/enforce.ts";
+import { closeTabs, count, giveBack, groupTab, heldByOther, openTab, own, placing, tabsOf } from "../services/agent-tabs.ts";
 import { requestApproval } from "../services/approvals.ts";
 import { disableDeep, enableDeep } from "../services/deep/lifecycle.ts";
+import { expectDownloads } from "../services/downloads.ts";
 import { withMemory } from "../services/memory.ts";
-import { getTab, isScriptable, snapshotAfter, snapshotText, viewer, waitForLoad } from "../services/page.ts";
-import { addToHelmGroup, injectHooks, pushOverlay, syncOverlays } from "../services/tabs.ts";
+import { getTab, snapshotAfter, snapshotText, viewer, waitForLoad, waitForStart } from "../services/page.ts";
+import { injectHooks, pushOverlay, syncOverlays } from "../services/tabs.ts";
+import { pruneWatches } from "../services/watch.ts";
 import { normalizeUrl, ok } from "./common.ts";
-import { say, type ToolSpecs } from "./types.ts";
+import { arrived, noPage } from "./page.ts";
+import { type Ctx, say, type ToolSpecs } from "./types.ts";
 
-function tabLine(t: chrome.tabs.Tab): string {
+/** The tabs this session opened that are still there. */
+async function openTabs(ctx: Ctx): Promise<chrome.tabs.Tab[]> {
+  const ids = tabsOf(ctx.session?.id).filter((id) => store.peek(id)?.owned);
+  return (await Promise.all(ids.map((id) => chrome.tabs.get(id).catch(() => null)))).filter((t) => t !== null);
+}
+
+/** The user's limit on tabs per agent. Called in the turn that opens the tab, so calls sent together count each other. */
+async function mayOpen(ctx: Ctx): Promise<void> {
+  const limit = store.settings.tabLimit;
+  const open = limit ? await openTabs(ctx) : [];
+  if (limit && open.length >= limit)
+    throw new HelmError(
+      "DENIED",
+      `You have ${count(open.length)} open, the most the user allows for one agent.`,
+      `Close the ones you are done with (browser_tab_close {tabId}, or {all:true, keep:[…]}) and open this one again, or use browser_navigate in one of them:\n${open.map((t) => tabLine(t)).join("\n")}`,
+    );
+}
+
+/** What the agent should know about its other tabs when it opens one more. */
+function openNote(url: string, others: chrome.tabs.Tab[]): string {
+  const same = url === "about:blank" ? undefined : others.find((t) => t.url === url);
+  const notes = [
+    same ? `Your tab ${same.id} already shows this address.` : "",
+    others.length + 1 >= TABS_NUDGE ? `You have ${others.length + 1} tabs open; close those you are done with (browser_tab_close).` : "",
+  ].filter(Boolean);
+  return notes.length ? `\n${notes.join(" ")}` : "";
+}
+
+/** Another agent's tab is not this one's to end, also while that agent is thinking. */
+function assertNotAnothers(tabId: number, ctx: Ctx): void {
+  const other = heldByOther(tabId, ctx);
+  if (other)
+    throw new HelmError("NEED_GRANT", `Tab ${tabId} belongs to ${other}, another agent.`, "Leave it to that agent, or to the user.");
+}
+
+/** Closing a tab the user opened, or asked to keep, takes the user's yes, or a setting that says so. */
+async function mayCloseTheirs(tab: chrome.tabs.Tab, ctx: Ctx): Promise<void> {
+  const rule = store.settings.closeMyTabs;
+  if (rule === "allow") return;
+  const back = `If you are only done with it, give it back: browser_tab_close {keep:[${tab.id}]}.`;
+  if (rule === "never") throw new HelmError("DENIED", `Tab ${tab.id} is the user's, and they do not let agents close their tabs.`, back);
+  ctx.summary("Waiting for you to allow closing your tab");
+  const answer = await requestApproval("close", tab.id as number, {
+    agent: ctx.agent,
+    signal: ctx.signal,
+    reason: `Close "${truncate(tab.title ?? "", 80)}". You ${store.peek(tab.id as number)?.owned ? "chose to keep it open" : "opened this tab"}.`,
+  });
+  if (answer === "deny") throw new HelmError("DENIED", `The user wants to keep tab ${tab.id} open.`, back);
+  await confirmSameSite(tab.id as number, tab.url);
+}
+
+function tabLine(t: chrome.tabs.Tab, session?: string): string {
   const id = t.id ?? -1;
   const m = store.peek(id);
   const flags = [
     t.active ? "active" : "",
     m?.owned ? "owned" : "",
     store.isGranted(id, t.url) ? "granted" : "",
+    session && m?.lease?.session === session ? "yours" : "",
     m?.deep ? "deep" : "",
     t.pinned ? "pinned" : "",
     m?.label ? `label="${m.label}"` : "",
@@ -28,7 +88,7 @@ export const tabTools = {
   browser_tabs: {
     describe: say("Listing tabs", "Listed tabs"),
     scope: "none",
-    async run(a) {
+    async run(a, ctx) {
       const tabs = await chrome.tabs.query(a.all === false ? { lastFocusedWindow: true } : {});
       const byWin = new Map<number, chrome.tabs.Tab[]>();
       for (const t of tabs) {
@@ -39,7 +99,7 @@ export const tabTools = {
       const lines: string[] = [];
       for (const [w, list] of byWin) {
         if (byWin.size > 1) lines.push(`Window ${w}:`);
-        for (const t of list) lines.push(`${byWin.size > 1 ? "  " : ""}${tabLine(t)}`);
+        for (const t of list) lines.push(`${byWin.size > 1 ? "  " : ""}${tabLine(t, ctx.session?.id)}`);
       }
       const granted = tabs.filter((t) => t.id !== undefined && store.isGranted(t.id, t.url)).length;
       lines.push("", `${tabs.length} tabs · ${granted} usable by Helm. Use browser_tab_claim for others.`);
@@ -55,21 +115,35 @@ export const tabTools = {
     scope: "none",
     async run(a, ctx) {
       const url = a.url ? normalizeUrl(a.url) : "about:blank";
-      const tab = await chrome.tabs.create({
+      const others = await openTabs(ctx);
+      const since = Date.now();
+      const tab = await openTab({
         url,
         active: a.active === true || (a.active === undefined && store.settings.mode === "demo"),
-        ...(a.windowId ? { windowId: a.windowId } : {}),
+        windowId: a.windowId,
+        agent: ctx.agent,
+        session: ctx.session,
+        may: () => mayOpen(ctx),
       });
-      if (tab.id === undefined) throw new HelmError("INTERNAL", "The browser did not return a tab id.");
-      const m = store.meta(tab.id);
-      m.owned = true;
-      m.agent = ctx.agent;
-      m.lastUsed = Date.now();
-      if (ctx.session) m.lease = { session: ctx.session.id, agent: ctx.agent, at: Date.now() };
-      store.changed();
-      void addToHelmGroup(tab.id, tab.windowId);
+      if (tab?.id === undefined) throw new HelmError("INTERNAL", "The browser did not return a tab id.");
+      (await expectDownloads(tab.id, ctx, url))();
       ctx.summary(`Opening ${shortUrl(url)}`);
-      if (url !== "about:blank") await waitForLoad(tab.id, 20_000);
+      let note = "";
+      if (url !== "about:blank") {
+        try {
+          await waitForStart(tab.id, ctx.signal);
+          note = await arrived(tab.id, await waitForLoad(tab.id, OPEN_LOAD_TIMEOUT_MS));
+        } catch (e) {
+          // Chromium closes a tab whose address turned out to be a file to save
+          if (!(e instanceof HelmError && e.code === "NO_TAB")) throw e;
+          return ok(await noPage(url, tab.id, since), `${shortUrl(url)} was not a page`);
+        }
+        // Firefox leaves the tab, blank
+        if ((await getTab(tab.id)).url === "about:blank") {
+          await chrome.tabs.remove(tab.id).catch(() => {});
+          return ok(await noPage(url, tab.id, since), `${shortUrl(url)} was not a page`);
+        }
+      }
       const t = await getTab(tab.id);
       if (isScriptable(t.url)) {
         await injectHooks(tab.id);
@@ -78,7 +152,7 @@ export const tabTools = {
       syncOverlays();
       // a new tab on a sensitive site is asked about before its content goes back
       await enforce({ moment: "after", tabId: tab.id, url: t.url, agent: ctx.agent, signal: ctx.signal });
-      const head = `Opened tab ${tab.id}${url !== "about:blank" ? ` → ${shortUrl(t.url ?? url, 100)}` : ""}.`;
+      const head = `Opened tab ${tab.id}${url !== "about:blank" ? ` → ${shortUrl(t.url ?? url, 100)}${note}` : ""}.${openNote(url, others)}`;
       const text = a.snapshot === false ? head : `${head}\n\n${await snapshotAfter(tab.id, viewer(ctx))}`;
       return ok(await withMemory(tab.id, text), `Opened ${shortUrl(t.url ?? url)}`);
     },
@@ -91,15 +165,28 @@ export const tabTools = {
     async run(a, ctx) {
       const tab = await getTab(a.tabId);
       if (store.isGranted(a.tabId, tab.url)) {
+        // the checks every other call on a tab gets: not another agent's, and a yes for a sensitive page
+        await enforce({ moment: "before", tabId: a.tabId, url: tab.url, session: ctx.session?.id, agent: ctx.agent, signal: ctx.signal });
         const m = store.meta(a.tabId);
         m.lastUsed = Date.now();
+        if (ctx.session) m.lease = { session: ctx.session.id, agent: ctx.agent, at: Date.now() };
         return ok(
           `Tab ${a.tabId} is already granted.\n\n${await snapshotText(a.tabId, { seenBy: viewer(ctx) })}`,
           `Tab ${a.tabId} already granted`,
         );
       }
-      ctx.summary(`Waiting for you to allow ${shortUrl(tab.url ?? "")}`);
-      const decision = await requestApproval("claim", a.tabId, { reason: a.reason, agent: ctx.agent, signal: ctx.signal });
+      const rule = store.settings.claimTabs;
+      if (rule === "never")
+        throw new HelmError(
+          "DENIED",
+          "The user keeps their own tabs to themselves.",
+          "Open the address in a tab of your own with browser_tab_open. Only the user can change this, in the Helm panel under Settings.",
+        );
+      let decision: ApprovalDecision = "once";
+      if (rule === "ask" || store.isSensitive(tab.url)) {
+        ctx.summary(`Waiting for you to allow ${shortUrl(tab.url ?? "")}`);
+        decision = await requestApproval("claim", a.tabId, { reason: a.reason, agent: ctx.agent, signal: ctx.signal });
+      }
       if (decision === "deny") {
         throw new HelmError(
           "NEED_GRANT",
@@ -112,13 +199,15 @@ export const tabTools = {
       m.grantOnce = true;
       m.agent = ctx.agent;
       m.lastUsed = Date.now();
+      m.since = Date.now();
+      if (ctx.session) m.lease = { session: ctx.session.id, agent: ctx.agent, at: Date.now() };
       const site = siteOf(tab.url);
       if (decision === "always" && site) store.grants.add(site);
       store.changed();
       await injectHooks(a.tabId);
       await pushOverlay(a.tabId, true);
       return ok(
-        `Granted (${decision === "always" ? "always for this site" : "this tab"}).\n\n${await snapshotText(a.tabId, { seenBy: viewer(ctx) })}`,
+        `Granted (${decision === "always" ? "always for this site" : "this tab"}). It is the user's: when you are done, give it back with browser_tab_close {keep:[${a.tabId}]}.\n\n${await snapshotText(a.tabId, { seenBy: viewer(ctx) })}`,
         `Got access to ${shortUrl(tab.url ?? "")}`,
       );
     },
@@ -136,12 +225,59 @@ export const tabTools = {
   },
 
   browser_tab_close: {
-    describe: (a) => say(`Closing tab ${a.tabId}`, `Closed tab ${a.tabId}`),
-    scope: "tab",
-    async run(_a, ctx) {
-      const t = await getTab(ctx.tabId);
-      await chrome.tabs.remove(ctx.tabId);
-      return ok(`Closed tab ${ctx.tabId}.`, `Closed ${shortUrl(t.url ?? "")}`);
+    describe: (a) => {
+      if (a.tabId !== undefined) return say(`Closing tab ${a.tabId}`, `Closed tab ${a.tabId}`);
+      return a.all ? say("Closing the agent's tabs", "Closed the agent's tabs") : say("Handing tabs over", "Handed tabs over");
+    },
+    scope: (a) => (a.tabId !== undefined ? "tab" : "none"),
+    // a call takes over a quiet tab before it runs; whose tab this is has to be asked first
+    claim: true,
+    async run(a, ctx) {
+      const keep = [...new Set(a.keep ?? [])];
+      if (a.tabId !== undefined && keep.includes(a.tabId))
+        throw new HelmError("INVALID_ARGS", `Tab ${a.tabId} cannot be closed and kept.`, "keep alone leaves it open for the user.");
+      const kept = await Promise.all(keep.map(getTab));
+      for (const t of kept)
+        if (!store.isGranted(t.id as number, t.url)) throw new HelmError("NEED_GRANT", `Tab ${t.id} is not one of yours.`);
+        else assertNotAnothers(t.id as number, ctx);
+
+      const close: number[] = [];
+      const back: number[] = [];
+      /** may be closed without asking: opened by an agent, and not pinned by the user in the panel */
+      const ours = (id: number) => Boolean(store.peek(id)?.owned && !store.peek(id)?.keep);
+      if (a.tabId !== undefined) {
+        const t = await getTab(a.tabId);
+        await enforce({ moment: "resolve", tabId: a.tabId, url: t.url, agent: ctx.agent });
+        assertNotAnothers(a.tabId, ctx);
+        if (!ours(a.tabId)) await mayCloseTheirs(t, ctx);
+        close.push(a.tabId);
+      }
+      // the user's own tabs, and those they want kept, are never swept up in "all": they are given back
+      if (a.all) for (const id of tabsOf(ctx.session?.id)) if (!keep.includes(id)) (ours(id) ? close : back).push(id);
+
+      const closed = await closeTabs(close, "agent");
+      for (const id of [...back, ...keep]) await giveBack(id);
+      if (back.length || keep.length) {
+        await pruneWatches();
+        syncOverlays();
+      }
+      const said = [
+        closed.length === 1 ? `Closed tab ${closed[0]?.tabId} (${shortUrl(closed[0]?.url ?? "")}).` : "",
+        closed.length > 1 ? `Closed ${count(closed.length)}: ${closed.map((c) => c.tabId).join(", ")}.` : "",
+        back.length ? `Gave ${count(back.length)} back to the user: ${back.join(", ")}.` : "",
+        keep.length ? `Left open for the user: ${keep.join(", ")}. That is the user's now.` : "",
+      ].filter(Boolean);
+      return ok(
+        said.join("\n") || "You have no tabs to close.",
+        closed.length === 1 && said.length === 1
+          ? `Closed ${shortUrl(closed[0]?.url ?? "")}`
+          : [
+              closed.length ? `Closed ${count(closed.length)}` : "",
+              back.length + keep.length ? `left ${count(back.length + keep.length)} to you` : "",
+            ]
+              .filter(Boolean)
+              .join(", ") || "No tabs to close",
+      );
     },
   },
 
@@ -164,14 +300,16 @@ export const tabTools = {
         store.changed();
       }
       if (a.duplicate) {
-        const d = await chrome.tabs.duplicate(ctx.tabId);
+        const d = await placing(async () => {
+          await mayOpen(ctx);
+          const copy = await chrome.tabs.duplicate(ctx.tabId);
+          if (copy?.id !== undefined) own(copy.id, ctx, false);
+          return copy;
+        });
         if (d?.id !== undefined) {
-          const m = store.meta(d.id);
-          m.owned = true;
-          m.agent = ctx.agent;
           // a duplicate restores the page's form values: a secret typed there comes along
           inheritDocs(ctx.tabId, d.id);
-          void addToHelmGroup(d.id, d.windowId);
+          void groupTab(d.id, d.windowId, ctx);
           out.push(`duplicated as tab ${d.id}`);
         }
       }
@@ -226,7 +364,14 @@ export const tabTools = {
         );
       }
       // A restored tab is the user's (it may hold anything they closed), so it is not auto-granted.
-      const r = await chrome.sessions.restore(a.sessionId);
+      let id = a.sessionId;
+      if (!id) {
+        // Firefox restores only what it is told to; Chromium would pick this one by itself
+        const [last] = await chrome.sessions.getRecentlyClosed({ maxResults: 1 });
+        id = last?.tab?.sessionId ?? last?.window?.sessionId;
+        if (!id) return ok("Nothing was closed recently.");
+      }
+      const r = await chrome.sessions.restore(id);
       const note = "It is a user tab: call browser_tab_claim to act on it.";
       return ok(r.tab ? `Restored tab ${r.tab.id} (${shortUrl(r.tab.url ?? "")}). ${note}` : `Restored window ${r.window?.id}. ${note}`);
     },
@@ -236,22 +381,32 @@ export const tabTools = {
     describe: say("Opening a window", "Opened a window"),
     scope: "none",
     async run(a, ctx) {
-      const w = await chrome.windows.create({
-        url: a.url ? normalizeUrl(a.url) : undefined,
-        incognito: a.incognito,
-        width: a.width,
-        height: a.height,
-        state: a.state,
-        focused: true,
+      const w = await placing(async () => {
+        await mayOpen(ctx);
+        const made = await chrome.windows
+          .create({
+            url: a.url ? normalizeUrl(a.url) : undefined,
+            incognito: a.incognito,
+            width: a.width,
+            height: a.height,
+            state: a.state,
+            focused: true,
+          })
+          .catch((e) => {
+            // Firefox refuses the window; Chromium opens a normal one, which is reported below
+            if (a.incognito && /incognito/i.test(String(e)))
+              throw new HelmError(
+                "UNSUPPORTED",
+                "Helm may not open private windows.",
+                'The user can allow it: about:addons, Helm, "Run in Private Windows".',
+              );
+            throw e;
+          });
+        const id = made?.tabs?.[0]?.id;
+        if (id !== undefined) own(id, ctx);
+        return made;
       });
       const tab = w?.tabs?.[0];
-      if (tab?.id !== undefined) {
-        const m = store.meta(tab.id);
-        m.owned = true;
-        m.agent = ctx.agent;
-        m.lastUsed = Date.now();
-        store.changed();
-      }
       if (a.incognito && w && !w.incognito)
         return ok(`Opened window ${w.id} (incognito is not allowed for Helm; enable "Allow in Private" for the extension).`);
       return ok(`Opened window ${w?.id}${tab?.id !== undefined ? ` with tab ${tab.id}` : ""}.`);
@@ -282,6 +437,8 @@ export const tabTools = {
         await disableDeep(ctx.tabId);
         return ok(`Deep mode is off for tab ${ctx.tabId}.`, "Turned deep mode off");
       }
+      // before the user is asked: a yes could not be carried out
+      if (!deepSupported()) throw new HelmError("UNSUPPORTED", NO_DEEP, NO_DEEP_HINT);
       if (store.peek(ctx.tabId)?.deep) return ok(`Deep mode is already on for tab ${ctx.tabId}.`);
       const tab = await getTab(ctx.tabId);
       if (!store.deepAllowed(tab.url)) {

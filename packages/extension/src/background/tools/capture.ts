@@ -1,4 +1,6 @@
 import { HelmError, truncate } from "@helm/shared";
+import { canCaptureTab, captureTab } from "../core/firefox.ts";
+import { usableIn } from "../core/load-state.ts";
 import { store } from "../core/store.ts";
 import { base64ToBytes, bytesToBase64 } from "../services/base64.ts";
 import { cdp, isAttached } from "../services/cdp.ts";
@@ -12,8 +14,10 @@ function stripDataUrl(d: string): string {
   return d.slice(d.indexOf(",") + 1);
 }
 
-/** captureVisibleTab only sees the active tab of a window. */
+/** What the tab shows. Chromium only sees the active tab of a window, so there the tab comes forward first. */
 async function captureVisible(tabId: number, format: "png" | "jpeg", quality?: number): Promise<{ data: string; activated: boolean }> {
+  const direct = captureTab(tabId, { format, quality });
+  if (direct) return { data: stripDataUrl(await direct.catch(captureFailed)), activated: false };
   const tab = await getTab(tabId);
   let activated = false;
   if (!tab.active) {
@@ -28,10 +32,39 @@ async function captureVisible(tabId: number, format: "png" | "jpeg", quality?: n
     } catch (e) {
       // MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND
       if (/MAX_CAPTURE|quota/i.test(String(e))) await sleep(550);
-      else throw new HelmError("UNSUPPORTED", `Screenshot failed: ${String((e as Error).message ?? e)}`);
+      else captureFailed(e);
     }
   }
   throw new HelmError("TIMEOUT", "Screenshot rate limit; try again.");
+}
+
+function captureFailed(e: unknown): never {
+  throw new HelmError("UNSUPPORTED", `Screenshot failed: ${String((e as Error).message ?? e)}`);
+}
+
+/** A page can be used before its pictures are there, but a screenshot shows them: give a fresh one a moment. */
+async function picturesIn(tabId: number, signal: AbortSignal): Promise<void> {
+  while (usableIn(tabId) && (await getTab(tabId)).status === "loading") await sleep(50, signal);
+}
+
+/** Longest page, in CSS pixels, one picture covers. */
+const FULL_MAX_HEIGHT = 16_000;
+/** Longest side, in device pixels, a Firefox canvas can hold. */
+const CANVAS_MAX = 32_000;
+
+/** The whole page without a debugger, where the browser can picture past the viewport. */
+async function captureFull(tabId: number, format: "png" | "jpeg", quality?: number): Promise<{ data: string; height: number } | null> {
+  if (!canCaptureTab()) return null;
+  const { page, dpr } = await send(tabId, 0, "viewport", {});
+  const rect = { x: 0, y: 0, width: page.width, height: Math.min(page.height, FULL_MAX_HEIGHT) };
+  const scale = Math.min(dpr, CANVAS_MAX / Math.max(rect.width, rect.height));
+  await send(tabId, 0, "overlayHide", { hide: true }).catch(() => {});
+  try {
+    const url = await captureTab(tabId, { format, quality, rect, scale })?.catch(captureFailed);
+    return url ? { data: stripDataUrl(url), height: page.height } : null;
+  } finally {
+    await send(tabId, 0, "overlayHide", { hide: false }).catch(() => {});
+  }
 }
 
 async function crop(
@@ -64,10 +97,15 @@ export const captureTools = {
       const mime = format === "png" ? "image/png" : "image/jpeg";
       let data = "";
       let note = "";
+      await picturesIn(ctx.tabId, ctx.signal);
       // password, card and secret fields are painted over in every frame while the picture is taken
       await withMasks(ctx.tabId, async () => {
         const deep = isAttached(ctx.tabId);
-        if (mode === "full") {
+        const full = mode === "full" && !deep ? await captureFull(ctx.tabId, format, a.quality) : null;
+        if (full) {
+          data = full.data;
+          if (full.height > FULL_MAX_HEIGHT) note = ` (clipped to ${FULL_MAX_HEIGHT}px of ${full.height}px)`;
+        } else if (mode === "full") {
           if (!deep)
             throw new HelmError(
               "DEEP_MODE_REQUIRED",
@@ -75,7 +113,7 @@ export const captureTools = {
               'Call browser_deep_mode {enable:true}, or use mode:"viewport" with browser_scroll.',
             );
           const size = await deepLayout(ctx.tabId);
-          const h = Math.min(size.height, 16_000);
+          const h = Math.min(size.height, FULL_MAX_HEIGHT);
           const r = await cdp<{ data: string }>(ctx.tabId, "Page.captureScreenshot", {
             format,
             quality: format === "jpeg" ? (a.quality ?? 80) : undefined,

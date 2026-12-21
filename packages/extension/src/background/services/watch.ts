@@ -1,5 +1,6 @@
 import { HelmError, truncate, WATCH_LIMITS } from "@helm/shared";
 import type { WatchView } from "../../common/types.ts";
+import { sessionReady } from "../core/carry.ts";
 import { siteOf, store } from "../core/store.ts";
 import { allowedAt } from "../policy/enforce.ts";
 import { getTab, send } from "./page.ts";
@@ -36,8 +37,8 @@ let watches: Watch[] = [];
 let counter = 0;
 const waiters = new Set<{ id?: string; wake: () => void }>();
 
-export const watchReady: Promise<void> = chrome.storage.session
-  .get(KEY)
+export const watchReady: Promise<void> = sessionReady
+  .then(() => chrome.storage.session.get(KEY))
   .then((got) => {
     const stored = got[KEY];
     if (Array.isArray(stored)) watches = stored as Watch[];
@@ -124,6 +125,12 @@ export async function onWatchEvent(tabId: number, url: string | undefined, id: u
   w.lastAt = Date.now();
   save();
   for (const x of [...waiters]) if (!x.id || x.id === w.id) x.wake();
+}
+
+/** The extension was reloaded: the watchers in the open pages belong to the copy that is gone. */
+export async function rearmAllWatches(): Promise<void> {
+  await watchReady;
+  await Promise.all([...new Set(watches.map((w) => w.tabId))].map(rearmWatches));
 }
 
 /** A watched page loaded a new document: its watcher is gone with the old one. */

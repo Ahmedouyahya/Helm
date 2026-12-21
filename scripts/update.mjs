@@ -48,10 +48,23 @@ if (CHECK) {
 if (run("git", ["status", "--porcelain", "--untracked-files=no"], true).out)
   fail("You have local changes. Commit or stash them, then run npm run update again.");
 console.log(`▸ Updating Helm (${behind} new commit${behind === 1 ? "" : "s"})`);
+const old = run("git", ["rev-parse", "HEAD"], true).out;
 if (!run("git", ["pull", "--ff-only"]).ok) fail("git pull could not fast-forward. Resolve it by hand, then run npm run build.");
-if (!run("npm", ["install", "--no-audit", "--no-fund"]).ok) fail("npm install failed.");
-if (!run("npm", ["run", "-s", "build"]).ok) fail("The build failed.");
+const install = () => {
+  const ok = run("npm", ["install", "--no-audit", "--no-fund"]).ok;
+  // npm may rewrite the lock file in its own way; left like that, the next update would see a local change
+  run("git", ["checkout", "--", "package-lock.json"], true);
+  return ok;
+};
+const problem = !install() ? "npm install failed" : !run("npm", ["run", "-s", "build"]).ok ? "The build failed" : "";
+if (problem) {
+  // the tree had no local changes (checked above), so going back loses nothing
+  const back = run("git", ["reset", "--keep", old], true).ok && install() && run("npm", ["run", "-s", "build"], true).ok;
+  fail(
+    `${problem}. ${back ? `Helm ${before} is back in place.` : `Going back failed too: run git reset --keep ${old.slice(0, 10)}, npm install and npm run build.`}`,
+  );
+}
 console.log(`
 ✓ Helm ${before} → ${version()}
-  1. Reload the extension: ask your agent to call browser_update {action:"reload"}, or click Reload on the browser's extensions page.
+  1. Reload the extension: the Helm panel offers it, or ask your agent to call browser_update {action:"reload"}.
   2. Restart your agent so it starts the new bridge.`);

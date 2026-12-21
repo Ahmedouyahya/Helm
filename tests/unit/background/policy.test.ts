@@ -18,6 +18,7 @@ const base: Facts = {
   holdsSecret: false,
   scripted: false,
   vision: "ask",
+  deepSupported: true,
   deepAttached: false,
   deepAllowed: false,
 };
@@ -52,6 +53,8 @@ const cases: [string, Partial<Facts>, string][] = [
   ["deep mode needed and allowed", { deep: "required", deepAllowed: true }, "attach-deep"],
   ["deep mode needed and attached", { deep: "required", deepAttached: true }, "allow"],
   ["deep mode not needed", { deep: "none" }, "allow"],
+  ["deep mode needed in a browser without it", { deep: "required", deepSupported: false }, "deny UNSUPPORTED"],
+  ["deep mode allowed in a browser without it", { deep: "required", deepSupported: false, deepAllowed: true }, "deny UNSUPPORTED"],
 ];
 
 describe("policy: one function answers every 'may this call touch this page'", () => {

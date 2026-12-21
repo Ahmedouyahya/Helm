@@ -21,10 +21,10 @@ async function main(): Promise<void> {
   if (opts.command === "version") return void process.stdout.write(`${VERSION}\n`);
   if (opts.command === "print-config") {
     const entry = realpathSync(fileURLToPath(import.meta.url));
-    return void process.stdout.write(`${JSON.stringify(configSnippet(entry, opts.port, opts.shape ?? "common"), null, 2)}\n`);
+    return void process.stdout.write(`${JSON.stringify(configSnippet(entry, opts.port, opts.shape ?? "common", opts.firefox), null, 2)}\n`);
   }
 
-  const hub = new Hub({ port: opts.port, allowedIds: opts.allowedIds, token: opts.token });
+  const hub = new Hub({ port: opts.port, allowedIds: opts.allowedIds, token: opts.token, firefox: opts.firefox });
   try {
     await hub.start();
   } catch (e) {

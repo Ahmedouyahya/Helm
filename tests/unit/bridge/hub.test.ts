@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROTOCOL_VERSION } from "@helm/shared";
@@ -13,8 +14,15 @@ const hubs: Hub[] = [];
 const sockets: WebSocket[] = [];
 const runtimeDir = mkdtempSync(join(tmpdir(), "helm-hub-"));
 
+/** A port nobody uses, below the range the system gives to outgoing connections. */
 async function freePort(): Promise<number> {
-  return 20000 + Math.floor(Math.random() * 20000);
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 12000);
+    const s = createServer();
+    const free = await new Promise<boolean>((r) => s.once("error", () => r(false)).listen(port, "127.0.0.1", () => r(true)));
+    if (free) await new Promise((r) => s.close(r));
+    if (free) return port;
+  }
 }
 async function makeHub(port?: number, extra: Partial<ConstructorParameters<typeof Hub>[0]> = {}): Promise<Hub> {
   const h = new Hub({ port: port ?? (await freePort()), allowedIds: [ID], connectGraceMs: 200, runtimeDir, ...extra });
@@ -99,6 +107,22 @@ describe("hub", () => {
     expect(hub.connected).toBe(false);
   });
 
+  it("lets Firefox in only when told to, and says so on /health", async () => {
+    const origin = "moz-extension://3f2b8c1e-0a4d-4c7e-9b6f-5d1e2a3b4c5d";
+    const health = async (h: Hub) =>
+      ((await (await fetch(`http://127.0.0.1:${h.opts.port}/health`)).json()) as { firefox: boolean }).firefox;
+    const strict = await makeHub();
+    await expect(fakeExtension(strict.opts.port, { origin })).rejects.toThrow(/403/);
+    expect(await health(strict)).toBe(false);
+    const open = await makeHub(undefined, { firefox: true });
+    await expect(fakeExtension(open.opts.port, { origin: "https://evil.example" })).rejects.toThrow(/403/);
+    await fakeExtension(open.opts.port, { origin });
+    expect(open.connected).toBe(true);
+    expect(await health(open)).toBe(true);
+    const both = await makeHub(undefined, { firefox: true, token: "s3cret" });
+    await expect(fakeExtension(both.opts.port, { origin })).rejects.toThrow(/403/);
+  });
+
   it("enforces HELM_TOKEN when configured", async () => {
     const hub = await makeHub(undefined, { token: "s3cret" });
     await expect(fakeExtension(hub.opts.port)).rejects.toThrow(/403/);
@@ -113,6 +137,14 @@ describe("hub", () => {
     expect(bad.status).toBe(403);
     const good = await fetch(`http://127.0.0.1:${hub.opts.port}/health`);
     expect((await good.json()).name).toBe("helm-bridge");
+  });
+
+  it("names the connected browser on /health", async () => {
+    const hub = await makeHub();
+    const health = async () => (await fetch(`http://127.0.0.1:${hub.opts.port}/health`)).json();
+    expect(await health()).not.toHaveProperty("browser");
+    await fakeExtension(hub.opts.port);
+    expect(await health()).toMatchObject({ extension: true, browser: "Test" });
   });
 
   it("returns NOT_CONNECTED after the grace period", async () => {

@@ -1,34 +1,37 @@
 import { parseChord } from "@helm/shared/keys";
-import { deepActiveElement, describe, resolve } from "../dom.ts";
-import { type ActionResult, insertText, isTextField, key, mods, moveFocus, nativeSetValue } from "../input.ts";
+import { locateTarget } from "../await.ts";
+import { deepActiveElement, describe, type TargetArgs, targetOf } from "../dom.ts";
+import { type ActionResult, focusOn, insertText, isTextField, key, mods, moveFocus, nativeSetValue, scrolling } from "../input.ts";
 import { waitIdle } from "../wait.ts";
 import { scrollTarget } from "./scroll.ts";
 import { submitForm } from "./type.ts";
 
-export async function press(a: { key: string; ref?: string; repeat?: number }): Promise<ActionResult> {
+export async function press(a: TargetArgs & { key: string; repeat?: number }): Promise<ActionResult> {
   const chord = parseChord(a.key);
   let el: Element = document.body;
   let pinned = false;
-  if (a.ref) {
-    el = resolve({ ref: a.ref }).el;
-    (el as HTMLElement).focus?.();
+  const aimed = Boolean(a.ref || a.selector || a.label);
+  if (aimed) {
+    el = (await locateTarget(a)).el;
+    focusOn(el as HTMLElement);
     // a ref that cannot take focus still gets the keys (a canvas, a key-handling div), not <body>
     const active = deepActiveElement();
     pinned = !active || (active !== el && !el.contains(active));
   } else el = deepActiveElement() ?? document.body;
+  const target = aimed ? targetOf(el) : undefined;
   const m = mods(chord.modifiers);
   const k = chord.key;
   const plain = chord.modifiers.length === 0 || (chord.modifiers.length === 1 && chord.modifiers[0] === "Shift");
   for (let i = 0; i < (a.repeat ?? 1); i++) {
     // keys go where focus is now (a key may move it), unless the ref could not take focus
-    const target = pinned ? el : (deepActiveElement() ?? el);
-    const go = key(target, "keydown", k, m);
-    if (go && (k.text || k.key === "Enter")) key(target, "keypress", k, m);
-    if (go) defaultKeyAction(target, k.key, k.text, plain, m);
-    key(target, "keyup", k, m);
+    const at = pinned ? el : (deepActiveElement() ?? el);
+    const go = key(at, "keydown", k, m);
+    if (go && (k.text || k.key === "Enter")) key(at, "keypress", k, m);
+    if (go) defaultKeyAction(at, k.key, k.text, plain, m);
+    key(at, "keyup", k, m);
   }
   await waitIdle();
-  return { summary: `Pressed ${a.key}${(a.repeat ?? 1) > 1 ? ` ×${a.repeat}` : ""} on ${describe(el)}` };
+  return { summary: `Pressed ${a.key}${(a.repeat ?? 1) > 1 ? ` ×${a.repeat}` : ""} on ${describe(el)}`, ...(target ? { target } : {}) };
 }
 
 /** Synthetic key events do not trigger browser defaults; emulate the common ones. */
@@ -113,8 +116,12 @@ export function defaultKeyAction(el: Element, key: string, text: string | undefi
       " ": [0, m.shiftKey ? -page : page],
     };
     const d = by[key];
-    if (d) scrollTarget().scrollBy({ left: d[0], top: d[1], behavior: "instant" as ScrollBehavior });
-    if (key === "Home") scrollTarget().scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
-    if (key === "End") scrollTarget().scrollTo({ top: 1e9, behavior: "instant" as ScrollBehavior });
+    const to = scrollTarget();
+    const instant = "instant" as ScrollBehavior;
+    scrolling(to instanceof Element ? to : null, () => {
+      if (d) to.scrollBy({ left: d[0], top: d[1], behavior: instant });
+      else if (key === "Home") to.scrollTo({ top: 0, behavior: instant });
+      else if (key === "End") to.scrollTo({ top: 1e9, behavior: instant });
+    });
   }
 }

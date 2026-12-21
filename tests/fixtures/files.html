@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Files</title>
+<h1>Files</h1>
+<div><button id="hidden">Add photo</button><input type="file" id="photo" hidden accept="image/*"></div>
+<p><button id="made">Attach document</button></p>
+<p><button id="asks">Choose with a pause</button></p>
+<p><label>Résumé <input type="file" id="cv" style="opacity:0;width:1px"></label></p>
+<div id="zone" role="region" aria-label="Drop area" style="width:200px;height:60px;border:1px dashed">Drop files here</div>
+<div><input type="file" id="other" aria-label="Another way"><div id="area" role="region" aria-label="Second area" style="width:200px;height:40px">Or drop here</div></div>
+<div id="dead" role="region" aria-label="Dead area" style="width:200px;height:60px">Nothing here</div>
+<p><button id="nothing">No files here</button></p>
+<form action="/form.html"><input type="hidden" name="went" value="1"><button id="auto" type="button">Send at once</button></form>
+<p><a id="link" href="/download.txt" download>Report</a> <button id="blob">Export</button> <a href="/slow.bin" download>Slow file</a></p>
+<p id="out"></p>
+<script>
+  const out = document.getElementById("out");
+  const got = (how, files) => (out.textContent = `${how}: ${[...files].map((f) => `${f.name} ${f.size} ${f.type}`).join(", ")}`);
+  const pick = (how, then) => {
+    const i = document.createElement("input");
+    i.type = "file";
+    i.multiple = how === "made";
+    i.onchange = () => (then ? then(i) : got(how, i.files));
+    i.click();
+  };
+  document.getElementById("hidden").onclick = () => photo.click();
+  photo.onchange = () => got("photo", photo.files);
+  cv.onchange = () => got("cv", cv.files);
+  made.onclick = () => pick("made");
+  asks.onclick = () => setTimeout(() => pick("asks"), 300);
+  auto.onclick = () => pick("auto", () => auto.form.submit());
+  zone.ondragover = (e) => e.preventDefault();
+  zone.ondrop = (e) => {
+    e.preventDefault();
+    got("zone", e.dataTransfer.files);
+  };
+  area.ondragover = (e) => e.preventDefault();
+  area.ondrop = (e) => {
+    e.preventDefault();
+    got("area", e.dataTransfer.files);
+  };
+  blob.onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["made here"]));
+    a.download = "export.txt";
+    a.click();
+  };
+</script>
