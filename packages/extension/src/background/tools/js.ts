@@ -6,7 +6,7 @@ import { readHookLogs } from "../services/console.ts";
 import { bare, cookieScope, cookieUrl, guardSensitiveHosts, hostOf, receives, requireInScope } from "../services/cookies.ts";
 import { evalInTab } from "../services/eval.ts";
 import { getTab, navCount, sendStable, snapshotText, viewer, waitForCommit, waitForLoad } from "../services/page.ts";
-import { ok } from "./common.ts";
+import { guardScript, ok } from "./common.ts";
 import { byAction, say, type ToolSpecs } from "./types.ts";
 
 function fmtValue(v: unknown): string {
@@ -24,6 +24,7 @@ export const jsTools = {
     scope: "tab",
     caps: ["script"],
     async run(a, ctx) {
+      await guardScript(ctx, a.code);
       const v = await evalInTab(ctx.tabId, a.code, a.frameId ?? 0);
       const text = fmtValue(v);
       return ok(
@@ -39,6 +40,7 @@ export const jsTools = {
     scope: "tab",
     caps: ["script"],
     async run(a, ctx) {
+      if (a.js) await guardScript(ctx, a.js);
       const out: string[] = [];
       if (a.css !== undefined || a.remove) {
         await sendStable(ctx.tabId, 0, "injectCss", { css: a.css ?? "", remove: Boolean(a.remove) });

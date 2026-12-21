@@ -69,6 +69,15 @@ export interface CancelFrame {
   type: "cancel";
   id: string;
 }
+/**
+ * bridge → extension: every agent session that is there now, sent whenever it changes. `sure`: all bridges that share
+ * the link have said theirs. peer → primary: the sessions this bridge speaks for.
+ */
+export interface SessionsFrame {
+  type: "sessions";
+  ids: string[];
+  sure: boolean;
+}
 /** extension → bridge: update the Helm folder the bridge runs from */
 export interface UpdateFrame {
   type: "update";
@@ -88,7 +97,7 @@ export type ResultFrame =
 /** extension → bridge */
 export type ExtToBridge = HelloFrame | ResultFrame | UpdateFrame | PingFrame | PongFrame;
 /** bridge → extension */
-export type BridgeToExt = WelcomeFrame | CallFrame | CancelFrame | UpdateStateFrame | PingFrame | PongFrame;
+export type BridgeToExt = WelcomeFrame | CallFrame | CancelFrame | SessionsFrame | UpdateStateFrame | PingFrame | PongFrame;
 /**
  * Peer handshake: each side proves it knows the shared secret without sending it. The peer sends a
  * random nonce in the upgrade request; the primary answers with its own nonce and an HMAC of the
@@ -101,7 +110,7 @@ export interface AuthFrame {
   proof: string;
 }
 /** peer bridge → primary bridge (the peer is a caller, like the bridge towards the extension) */
-export type PeerToPrimary = AuthFrame | CallFrame | CancelFrame | PingFrame | PongFrame;
+export type PeerToPrimary = AuthFrame | CallFrame | CancelFrame | SessionsFrame | PingFrame | PongFrame;
 /** primary bridge → peer bridge (the primary relays the extension's results) */
 export type PrimaryToPeer = AuthFrame | ResultFrame | PingFrame | PongFrame;
 
@@ -143,6 +152,7 @@ const VALID: Record<FrameType, (f: Obj) => boolean> = {
     isNum(f.timeoutMs) &&
     (f.session === undefined || (isObj(f.session) && isStr(f.session.id) && isStr(f.session.label))),
   cancel: (f) => isStr(f.id),
+  sessions: (f) => Array.isArray(f.ids) && f.ids.every(isStr) && typeof f.sure === "boolean",
   update: (f) => isStr(f.id),
   updateState: (f) => isStr(f.id) && isStr(f.text) && ["running", "done", "failed"].includes(f.state as string),
   auth: (f) => isHex(f.proof) && (f.nonce === undefined || isHex(f.nonce)),
@@ -176,9 +186,9 @@ function parseAs<F extends Frame>(allowed: ReadonlySet<FrameType>) {
 /** Frames the bridge accepts from the extension. */
 export const parseExtFrame = parseAs<ExtToBridge>(new Set(["hello", "result", "update", "ping", "pong"]));
 /** Frames the extension accepts from the bridge. */
-export const parseBridgeFrame = parseAs<BridgeToExt>(new Set(["welcome", "call", "cancel", "updateState", "ping", "pong"]));
+export const parseBridgeFrame = parseAs<BridgeToExt>(new Set(["welcome", "call", "cancel", "sessions", "updateState", "ping", "pong"]));
 /** Frames the primary bridge accepts from a peer. */
-export const parsePeerFrame = parseAs<PeerToPrimary>(new Set(["auth", "call", "cancel", "ping", "pong"]));
+export const parsePeerFrame = parseAs<PeerToPrimary>(new Set(["auth", "call", "cancel", "sessions", "ping", "pong"]));
 /** Frames a peer bridge accepts from the primary. */
 export const parsePrimaryFrame = parseAs<PrimaryToPeer>(new Set(["auth", "result", "ping", "pong"]));
 

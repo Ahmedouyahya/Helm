@@ -11,6 +11,7 @@ import {
 } from "@helm/shared";
 import { inFirefox } from "../../common/browser.ts";
 import { browserInfo } from "./browser-info.ts";
+import { sessionsLost, sessionsThere } from "./sessions.ts";
 import { store } from "./store.ts";
 
 /**
@@ -194,6 +195,9 @@ function open(port: number): void {
       case "cancel":
         handlers.cancel(f.id);
         break;
+      case "sessions":
+        sessionsThere(f.ids, f.sure);
+        break;
       case "updateState":
         if (updating?.id === f.id) updating.on(f);
         break;
@@ -209,6 +213,7 @@ function open(port: number): void {
     if (ws !== sock) return;
     ws = null;
     stopPing();
+    sessionsLost();
     handlers.lost();
     updating?.lost();
     if (ev.code === CLOSE_REPLACED) {
@@ -259,6 +264,7 @@ export function reconnect(): void {
   ws = null;
   stopPing();
   if (old) {
+    sessionsLost();
     handlers.lost();
     try {
       old.close(1000, "reconnect");

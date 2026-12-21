@@ -1202,6 +1202,8 @@ async function main() {
           ["browser_type", { label: "Card holder", text: "Ada", submit: true }, /Pay now/],
           ["browser_upload", { label: "Delete draft", paths: [doc] }, /Delete draft/],
           ["browser_press", { label: "Delete draft", key: "Return" }, /Delete draft/],
+          ["browser_click", { label: "Supprimer le compte" }, /Supprimer/],
+          ["browser_eval", { code: "document.getElementById('trash').click()" }, /script that can click/],
           ["browser_press", { label: "Delete draft", key: "Spacebar" }, /Delete draft/],
           ["browser_press", { label: "Amount", key: "Enter" }, /Transfer/],
           ["browser_click", { selector: "#arrow" }, /Transfer/],
@@ -1211,6 +1213,12 @@ async function main() {
           assert(r.isError && /did not allow/.test(r.text), `${tool} ${JSON.stringify(args)}: ${r.text}`);
           assert(a.kind === "risky" && what.test(a.reason), a.reason);
         }
+        assert(/nothing"?$/.test((await did()).trim()), `something was done: ${await did()}`);
+        // typing changes the button that sends the form: it is not sent as if it were the old one
+        const typed = await on("browser_type", { label: "Sum", text: "5", submit: true });
+        assert(/Not submitted/.test(typed.text), typed.text);
+        const [enter, pays] = await Promise.all([on("browser_press", { label: "Sum", key: "Enter" }), answerNext("deny")]);
+        assert(enter.isError && /Pay 5/.test(pays.reason), `${enter.text} ${pays.reason}`);
         assert(/nothing"?$/.test((await did()).trim()), `something was done: ${await did()}`);
         // a point on a frame cannot be looked into from outside, so it is asked about
         const box = JSON.parse(
@@ -1715,6 +1723,32 @@ async function main() {
     } finally {
       await call("browser_watch", { action: "stop" });
       await peer.close();
+    }
+  });
+
+  await test("watch: a restarted agent finds what it left, one that runs next to it does not", async () => {
+    const open = [];
+    const agent = async () => {
+      const a = await mcpClient(port, "twin");
+      open.push(a);
+      return a;
+    };
+    try {
+      await onPage("/nav-target.html", async (_on, _r, tabId) => {
+        const first = await agent();
+        await evalSw(`(__helm.store.tabs.get(${tabId}).lease = undefined, 1)`);
+        okText(await first.call("browser_watch", { action: "start", tabId, name: "left" }), /Watching/);
+        // idle since before the second one came: it is still there all the same
+        const second = await agent();
+        let r = await second.call("browser_watch", { action: "stop" });
+        assert(/Nothing was being watched/.test(r.text), `it ended the other's watch: ${r.text}`);
+        await first.close();
+        r = await second.call("browser_watch", { action: "stop" });
+        assert(/Stopped 1 watch/.test(r.text), `the watch of the closed session is lost: ${r.text}`);
+      });
+    } finally {
+      await Promise.all(open.map((a) => a.close().catch(() => {})));
+      await evalSw("Promise.resolve(__helm.panelRequest({ cmd: 'watchStop' })).catch(() => 0).then(() => true)");
     }
   });
 

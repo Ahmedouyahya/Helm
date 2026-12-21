@@ -1,64 +1,42 @@
-import { sessionReady } from "./carry.ts";
+import { sleep } from "./cancellation.ts";
 
 /**
- * Which agent sessions are still there. A bridge does not say that its agent quit, so this goes by the calls:
- * a session that has a call running, or made one after another session showed up, is there next to it.
- * An agent that was restarted has a new session, and its old one never calls again. The order of the calls is
- * kept in session storage, so it outlives the worker, and a session nothing is known of counts as there.
+ * Which agent sessions are there, as the bridge tells it whenever that changes. A session is taken for gone only
+ * when the bridge is sure, and only a moment later: when the process that holds the port ends, the bridges of the
+ * other agents need a second to find each other again. With a bridge that does not tell, nobody is ever gone.
  */
-interface Seen {
-  first: number;
-  last: number;
-  running: number;
-}
-const KEY = "agentSessions";
-const KEPT = 50;
-const sessions = new Map<string, Seen>();
-let calls = 0;
+const SETTLE_MS = 3_000;
 
-/** Calls may come in before what was kept is read: those are counted on from there. */
-export const sessionsKnown: Promise<void> = sessionReady
-  .then(() => chrome.storage.session.get(KEY))
-  .then((got) => {
-    const kept = got[KEY] as { calls: number; list: [string, number, number][] } | undefined;
-    if (!kept || !Array.isArray(kept.list)) return;
-    for (const s of sessions.values()) {
-      s.first += kept.calls;
-      s.last += kept.calls;
-    }
-    calls += kept.calls;
-    for (const [id, first, last] of kept.list) {
-      const now = sessions.get(id);
-      if (now) now.first = first;
-      else sessions.set(id, { first, last, running: 0 });
-    }
-  })
-  .catch(() => {});
+/** The panel's own: they are there as long as Helm is, and no bridge knows of them. */
+const BUILT_IN = new Set(["panel", "assistant"]);
 
-function save(): void {
-  void sessionsKnown
-    .then(() => {
-      const list = [...sessions].map(([id, s]) => [id, s.first, s.last] as const).sort((a, b) => b[2] - a[2]);
-      return chrome.storage.session.set({ [KEY]: { calls, list: list.slice(0, KEPT) } });
-    })
-    .catch(() => {});
+let there: { ids: Set<string>; sure: boolean; since: number } | null = null;
+const left = new Map<string, number>();
+
+/** The bridge's list. `sure`: every bridge that shares it has said who it speaks for. */
+export function sessionsThere(ids: string[], sure: boolean): void {
+  const now = Date.now();
+  for (const id of there?.ids ?? []) if (!ids.includes(id)) left.set(id, now);
+  for (const id of ids) left.delete(id);
+  there = { ids: new Set(ids), sure, since: there?.since ?? now };
 }
 
-/** A call of this session begins. Returns what to run when it ends. */
-export function sessionCall(id: string | undefined): () => void {
-  if (id === undefined) return () => {};
-  calls++;
-  const s = sessions.get(id) ?? { first: calls, last: calls, running: 0 };
-  sessions.set(id, s);
-  s.last = calls;
-  s.running++;
-  save();
-  return () => void s.running--;
+/** The link to the bridge closed: what comes next starts from nothing. */
+export function sessionsLost(): void {
+  there = null;
+  left.clear();
 }
 
-/** May the session `id` be running at the same time as `by`? Only one that is known to have stopped calling before is not. */
-export function alongside(id: string | undefined, by: string): boolean {
-  const s = id === undefined ? undefined : sessions.get(id);
-  const me = sessions.get(by);
-  return !s || !me || s.running > 0 || s.last > me.first;
+/** How long until a session that is not on the list counts as gone; 0 when it is, undefined when it is there or nobody knows. */
+function goneIn(id: string): number | undefined {
+  if (!there?.sure || there.ids.has(id) || BUILT_IN.has(id)) return undefined;
+  return Math.max(0, (left.get(id) ?? there.since) + SETTLE_MS - Date.now());
+}
+
+export const sessionGone = (id: string | undefined): boolean => id !== undefined && goneIn(id) === 0;
+
+/** Wait until it is clear whether these sessions are gone. */
+export async function sessionsSettled(ids: string[], signal?: AbortSignal): Promise<void> {
+  const ms = Math.max(0, ...ids.map((id) => goneIn(id) ?? 0));
+  if (ms) await sleep(ms + 5, signal);
 }

@@ -1,3 +1,4 @@
+import { isRiskyLabel } from "@helm/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import { loadBackground, tick } from "../../support/background.ts";
 
@@ -33,12 +34,14 @@ beforeEach(() => {
   fake.respond(async (_tab, m) => {
     const { op, args } = m as unknown as { op: string; args: Asked };
     if (op === "describe")
-      return { ok: true, data: { role: "button", name: there(args), names: [there(args)], refs: [which(args)], control: which(args) } };
+      return { ok: true, data: { role: "button", name: there(args), names: [there(args)], risky: risky(args), control: which(args) } };
     if (op === "press" || op === "click") done.push(op);
     if (/^(locate|focus|typeFocus)$/.test(op)) return { ok: true, data: { x: 5, y: 5, role: "button", name: args.label } };
     return { ok: true, data: { summary: "done", met: 0, found: true, matches: 1 } };
   });
 });
+
+const risky = (a: Asked) => (isRiskyLabel(there(a)) ? [{ name: there(a), ref: which(a) }] : []);
 
 /** Answer the cards that come up while a call runs, and say what they asked. */
 async function answering(call: Promise<unknown>, answer: "once" | "deny"): Promise<{ asked: string[]; error?: string }> {
@@ -105,6 +108,46 @@ describe("ask before risky clicks", () => {
     which = (a) => (a.label ? "e1" : "e2");
     const r = await answering(exec("browser_click", { tabId, label: "Delete" }), "once");
     expect(r.asked).toHaveLength(2);
+  });
+
+  it("does not take a yes for a name as a yes for what the button is called next, or for another control", async () => {
+    let asked = 0;
+    for (const change of [() => (there = () => "Delete everything"), () => (which = () => "e2")]) {
+      there = () => "Delete draft";
+      which = () => "e1";
+      const call = exec("browser_click", { tabId, label: "Delete draft" });
+      const end = call.catch((e: Error) => e.message);
+      while (!store.approvals.size) await tick(2);
+      change();
+      for (const c of [...store.approvals.values()]) decide(c.id, "once");
+      expect(await end).toMatch(/changed while the user was deciding/);
+      asked++;
+    }
+    expect(asked).toBe(2);
+    expect(done).toEqual([]);
+  });
+
+  it("asks about a script that clicks, and refuses raw input", async () => {
+    for (const code of [
+      "document.querySelector('#pay').click()",
+      "f.requestSubmit()",
+      "el['click']()",
+      "b.dispatchEvent(new Event('click'))",
+    ]) {
+      const r = await answering(exec("browser_eval", { tabId, code }), "deny");
+      expect(r.asked.join(), code).toMatch(/Run a script that can click/);
+      expect(r.error).toMatch(/did not allow this script/);
+    }
+    expect((await answering(exec("browser_eval", { tabId, code: "return clicks.length + document.title" }), "deny")).asked).toEqual([]);
+    await cdp.attach(tabId);
+    done = [];
+    const raw = { method: "Input.dispatchMouseEvent", params: { type: "mousePressed", x: 1, y: 1 } };
+    await expect(exec("browser_cdp", { tabId, ...raw })).rejects.toThrow(/not available while the user is asked/);
+    for (const expression of ["b.click()", 'b["click"]()']) {
+      const evaluate = { method: "Runtime.evaluate", params: { expression } };
+      expect((await answering(exec("browser_cdp", { tabId, ...evaluate }), "deny")).asked, expression).toHaveLength(1);
+    }
+    expect(done).toEqual([]);
   });
 
   it("presses Enter once per call, so that every press is looked at", async () => {

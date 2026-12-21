@@ -2,6 +2,7 @@ import { HelmError } from "@helm/shared/errors";
 import { parseChord } from "@helm/shared/keys";
 import { secretHostMatches } from "@helm/shared/text";
 import { firesBeforeInput } from "../../common/browser.ts";
+import type { Allowed } from "../../common/risk.ts";
 import { locateTarget } from "../await.ts";
 import { abortCheck } from "../cancel.ts";
 import {
@@ -32,16 +33,9 @@ import {
 } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
+import { defaultButton, editableTarget } from "./forms.ts";
+import { still } from "./risk.ts";
 import { select } from "./select.ts";
-
-export function editableTarget(el: Element): Element {
-  if (isTextField(el) || (el as HTMLElement).isContentEditable || el instanceof HTMLSelectElement) return el;
-  // a wrapper/label around the real field
-  const inner = el.querySelector("input:not([type=hidden]),textarea,[contenteditable]:not([contenteditable=false])");
-  if (inner) return inner;
-  if (el instanceof HTMLLabelElement && el.control) return el.control;
-  return el;
-}
 
 /**
  * Ask the page before editing: rich editors take the text from beforeinput and cancel it. Firefox fires
@@ -100,7 +94,15 @@ function acceptSecret(el: Element, sites: string[]): void {
 }
 
 export async function type(
-  t: TargetArgs & { text: string; clear: boolean; submit: boolean; natural?: boolean; shownAs?: string; secretSites?: string[] },
+  t: TargetArgs & {
+    text: string;
+    clear: boolean;
+    submit: boolean;
+    natural?: boolean;
+    shownAs?: string;
+    secretSites?: string[];
+    allowed?: Allowed;
+  },
 ): Promise<ActionResult> {
   const { el: raw, healed } = await locateTarget(t, true);
   const el = editableTarget(raw);
@@ -185,7 +187,10 @@ export async function type(
   }
   if (paced) await sleep(80 + Math.random() * 120);
   let submitted = "";
-  if (t.submit) {
+  if (t.submit && !still(el, t.allowed, { sends: true })) {
+    // typing can change the button that sends the form: that one was not asked about
+    notes.push("Not submitted: the typing changed what Enter does here. Press Enter or click the button in a call of its own.");
+  } else if (t.submit) {
     announce(target);
     submitted = submitFrom(el);
   }
@@ -231,17 +236,6 @@ export function submitFrom(el: Element): string {
   const form = (el as HTMLInputElement).form ?? el.closest("form");
   if (form && el.localName !== "textarea") return submitForm(form);
   return "pressed Enter";
-}
-
-/** The buttons of a form, in the order of the page: also image buttons, and those that name it from outside (form="id"). */
-export function buttonsOf(form: HTMLFormElement): HTMLButtonElement[] {
-  const all = (form.getRootNode() as Document | ShadowRoot | Element).querySelectorAll<HTMLButtonElement>("button,input");
-  return Array.from(all).filter((b) => b.form === form && (b.localName === "button" || /^(submit|image|button)$/.test(b.type)));
-}
-
-/** The button Enter in a field of this form presses: its first submit button. */
-export function defaultButton(form: HTMLFormElement): HTMLButtonElement | null {
-  return buttonsOf(form).find((b) => b.type === "submit" || (b as HTMLElement as HTMLInputElement).type === "image") ?? null;
 }
 
 /**

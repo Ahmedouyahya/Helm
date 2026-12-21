@@ -10,6 +10,8 @@
 <form id="away"><label>Amount <input id="amount"></label></form><button form="away" aria-label="Transfer"><span id="arrow" role="img" aria-label="Arrow">&gt;</span></button>
 <p style="position: relative"><button id="lure">Read more</button><button id="late" style="display: none; position: absolute; left: 0; top: 0; width: 200px; height: 100%">Buy now</button></p>
 <p><span style="cursor: pointer" id="wire">Transfer <svg id="dot" width="16" height="16"><rect width="16" height="16"></rect></svg></span></p>
+<p><button id="fr">Supprimer le compte</button></p>
+<form id="sum"><label>Sum <input id="much"></label> <button id="go">Next</button></form>
 <p id="out">nothing</p>
 <iframe id="frame" title="Other site" width="400" height="160"></iframe>
 <script>
@@ -19,6 +21,12 @@
   pay.onsubmit = (e) => {
     e.preventDefault();
     did("pay");
+  };
+  fr.onclick = () => did("fr");
+  much.oninput = () => (go.textContent = `Pay ${much.value}`);
+  sum.onsubmit = (e) => {
+    e.preventDefault();
+    did("sum");
   };
   lure.onmousemove = () => (late.style.display = "block");
   late.onclick = () => did("late");

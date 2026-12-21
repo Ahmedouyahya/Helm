@@ -7,6 +7,7 @@ import { ACTION_TIMEOUT_MS, LOAD_TIMEOUT_MS } from "../core/config.ts";
 import { deepNeeded, deepSupported } from "../core/firefox.ts";
 import { loadFailure, usableIn } from "../core/load-state.ts";
 import { store } from "../core/store.ts";
+import { requestApproval } from "../services/approvals.ts";
 import { frameWith, seconds, untilOf, untilText, waitForPage } from "../services/await.ts";
 import { isAttached } from "../services/cdp.ts";
 import { enableDeep } from "../services/deep/lifecycle.ts";
@@ -151,6 +152,24 @@ export async function aim(ctx: Ctx, a: Target): Promise<{ frameId: number; t: Ta
   if (a.ref || !(a.label || a.selector) || !isAttached(ctx.tabId)) return base;
   const frame = await frameWith(ctx.tabId, { label: a.label, near: a.near, selector: a.selector }, 0, ctx.signal).catch(() => null);
   return { ...base, frameId: frame ?? 0 };
+}
+
+const PRESSES = /(?:\.\s*|\[\s*["'`])(?:click|submit|requestSubmit|dispatchEvent)\b/;
+
+/**
+ * With "Ask before risky clicks" on: a script can click too, and what it clicks cannot be told beforehand, so the
+ * user is asked about one that looks like it does. It is a guardrail for an honest agent: code can hide a click.
+ */
+export async function guardScript(ctx: Ctx, code: string): Promise<void> {
+  if (!store.settings.confirmRisky || !PRESSES.test(code)) return;
+  const what = truncate(code.replace(/\s+/g, " ").trim(), 160);
+  const answer = await requestApproval("risky", ctx.tabId, {
+    agent: ctx.agent,
+    signal: ctx.signal,
+    reason: `Run a script that can click buttons or send forms: ${what}`,
+  });
+  if (answer === "deny")
+    throw new HelmError("DENIED", "The user did not allow this script.", "Use browser_click: the user is asked about risky buttons only.");
 }
 
 /** Tools whose successful actions site memory keeps. */

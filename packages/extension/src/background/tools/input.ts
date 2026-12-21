@@ -9,6 +9,7 @@ import {
   toErrorShape,
   truncate,
 } from "@helm/shared";
+import { type Allowed, covers } from "../../common/risk.ts";
 import type { Located } from "../../content/actions/pointer.ts";
 import type { OpResult } from "../../content/ops.ts";
 import { markSecret } from "../core/documents.ts";
@@ -30,8 +31,8 @@ interface Checked {
   t: Target;
   /** the frame was looked up and what is in it was checked, so the action may go nowhere else */
   here?: boolean;
-  /** what the user said yes to: the very element, and the control it is part of */
-  yes?: { ref: string; control: string };
+  /** set while the user is asked before risky clicks: what was looked at, and what they said yes to */
+  allowed?: Allowed;
 }
 type Asked = { x?: number; y?: number; sends?: boolean; types?: boolean };
 
@@ -54,27 +55,23 @@ async function whatIs(ctx: Ctx, frameId: number, t: Target, o: Asked = {}): Prom
  */
 async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): Promise<Checked> {
   if (!store.settings.confirmRisky) return at;
-  const risky = async () => {
-    const d = await whatIs(ctx, at.frameId, at.t, o);
-    const risks = d.names.flatMap((name, i) => (isRiskyLabel(name) ? [{ name, ref: d.refs[i] ?? "" }] : []));
-    if (!risks.length && d.frame) risks.push({ name: "something inside a frame", ref: d.control });
-    return { ...d, risks, risk: risks[0]?.name };
-  };
-  const d = await risky();
+  const d = await whatIs(ctx, at.frameId, at.t, o);
   const checked = { ...at, frameId: d.frameId, here: true };
-  if (d.risk === undefined) return checked;
-  // asked already: another button of the same name is not what the user said yes to
-  if (at.yes && at.yes.control === d.control && d.risks.some((r) => r.ref === at.yes?.ref)) return checked;
+  if (covers(at.allowed, d)) return { ...checked, allowed: at.allowed ?? { control: d.control, risky: [] } };
+  const all = [...new Set(d.risky.map((r) => `"${truncate(r.name, 60)}"`))];
+  const names = `${all.slice(0, 4).join(", ")}${all.length > 4 ? ` and ${all.length - 4} more` : ""}`;
+  const blind = d.frame && !d.names.some(isRiskyLabel);
   const decision = await requestApproval("risky", ctx.tabId, {
     agent: ctx.agent,
     signal: ctx.signal,
-    reason: d.frame ? `${verb} ${d.risk}. Helm cannot tell from outside what it is.` : `${verb} ${d.role} "${truncate(d.risk, 60)}"`,
+    reason: blind ? `${verb} something inside a frame. Helm cannot tell from outside what it is.` : `${verb} ${d.role} ${names}`,
   });
-  if (decision === "deny") throw new HelmError("DENIED", `The user did not allow: ${verb} "${d.risk}".`);
-  const now = await risky();
-  if (now.risk !== d.risk || now.frameId !== d.frameId)
+  if (decision === "deny") throw new HelmError("DENIED", `The user did not allow: ${verb} ${names}.`);
+  // the yes is for exactly that: the same control, and nothing on it that the card did not say
+  const now = await whatIs(ctx, d.frameId, at.t, o);
+  if (now.frameId !== d.frameId || now.control !== d.control || !now.risky.length || !covers(d, now))
     throw new HelmError("DENIED", "The page changed while the user was deciding, so nothing was done.", "Look at the page and ask again.");
-  return { ...checked, yes: { ref: now.risks[0]?.ref ?? "", control: now.control } };
+  return { ...checked, allowed: { control: d.control, risky: d.risky } };
 }
 
 /**
@@ -82,7 +79,7 @@ async function guardRisky(ctx: Ctx, at: Checked, verb: string, o: Asked = {}): P
  * that was checked: a cover over it, or a field the page moved the focus to. So that is looked at too.
  */
 const guardReal = (ctx: Ctx, was: Checked, verb: string, o: Asked): Promise<Checked> =>
-  guardRisky(ctx, { frameId: 0, t: {}, yes: was.yes }, verb, o);
+  guardRisky(ctx, { frameId: 0, t: {}, allowed: was.allowed }, verb, o);
 
 /** Does this key press buttons? Read the way it is pressed, so that "Return" and "Spacebar" count. */
 function presses(key: string): boolean {
@@ -144,7 +141,7 @@ export const inputTools = {
           clickCount: a.clickCount,
           modifiers: a.modifiers,
           natural: pace === "natural",
-          steady: store.settings.confirmRisky,
+          allowed: checked.allowed,
         },
         { frameId, here, snapshot: a.snapshot, until: a.until },
       );
@@ -199,6 +196,7 @@ export const inputTools = {
           natural: pace === "natural",
           ...(hidden ? { shownAs: `the secret "${a.secret}"` } : {}),
           ...secretSites,
+          allowed: checked.allowed,
         },
         { frameId, here, snapshot: a.snapshot, until: a.until },
       );
@@ -271,7 +269,7 @@ export const inputTools = {
       const r = await act(
         ctx,
         "press",
-        { key: a.key, ...t, repeat: a.repeat },
+        { key: a.key, ...t, repeat: a.repeat, allowed: checked.allowed },
         { frameId, here, snapshot: a.snapshot, step: { role: "key", name: a.key }, until: a.until },
       );
       return ok(r.text, r.data?.summary);
@@ -320,7 +318,12 @@ export const inputTools = {
     scope: "tab",
     async run(a, ctx) {
       const { frameId, t } = target(a);
-      const r = await act(ctx, "select", { ...t, values: a.values }, { frameId, snapshot: a.snapshot, until: a.until });
+      const r = await act(
+        ctx,
+        "select",
+        { ...t, values: a.values, asks: store.settings.confirmRisky },
+        { frameId, snapshot: a.snapshot, until: a.until },
+      );
       return ok(r.text, r.data?.summary);
     },
   },
@@ -375,9 +378,9 @@ export const inputTools = {
       const aimed = target(a);
       // the frame first: the user is told which site gets the files, and they go to no other
       const { frameId } = await whatIs(ctx, aimed.frameId, aimed.t);
-      const { t } = await guardRisky(ctx, { ...aimed, frameId }, "Upload with");
+      const { t, allowed } = await guardRisky(ctx, { ...aimed, frameId }, "Upload with");
       await mayUpload(files, frameId, ctx);
-      const r = await act(ctx, "upload", { ...t, files }, { frameId, here: true, snapshot: a.snapshot, timeoutMs: 60_000 });
+      const r = await act(ctx, "upload", { ...t, files, allowed }, { frameId, here: true, snapshot: a.snapshot, timeoutMs: 60_000 });
       if (r.data) return ok(r.text, r.data.summary?.split("\n")[0]);
       // the page left before it could answer: it did so with the files only if they were attached first
       const names = files.map((f) => f.name).join(", ");

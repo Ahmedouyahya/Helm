@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
+import type { Looked } from "../../../packages/extension/src/content/actions/risk.ts";
 import { installLayout } from "../../support/jsdom.ts";
 
 installLayout();
 const { click, hover, press, select, type, whatIs } = await import("../../../packages/extension/src/content/actions/index.ts");
+const { covers } = await import("../../../packages/extension/src/common/risk.ts");
 const { clipToViewport } = await import("../../../packages/extension/src/content/actions/pointer.ts");
 const { buttonsMask, moveFocus } = await import("../../../packages/extension/src/content/input.ts");
 const { buildSnapshot } = await import("../../../packages/extension/src/content/snapshot.ts");
@@ -83,23 +85,75 @@ describe("what an action is about to press", () => {
   });
 
   it("tells two buttons of the same name apart, and one button from inside and outside alike", async () => {
-    page('<button id="a">Delete <b id="i">it</b></button><button id="b">Delete it</button>');
-    const [a, i, b] = await Promise.all(["#a", "#i", "#b"].map((selector) => whatIs({ selector })));
-    expect(a?.control).toBeTruthy();
-    expect(i?.control).toBe(a?.control);
-    expect(i?.refs).toContain(a?.refs[0]);
-    expect(b?.control).not.toBe(a?.control);
+    page('<button id="a">Delete <b id="i">it</b></button><button id="b"><span id="j">Delete it</span></button>');
+    const [a, i, b, j] = (await Promise.all(["#a", "#i", "#b", "#j"].map((selector) => whatIs({ selector })))) as [
+      Looked,
+      Looked,
+      Looked,
+      Looked,
+    ];
+    expect(a.risky).toHaveLength(1);
+    expect(covers(a, i)).toBe(true);
+    expect(covers(b, j)).toBe(true);
+    expect(covers(a, b)).toBe(false);
+    expect(covers(undefined, a)).toBe(false);
   });
 
-  it("stops a double click when the first click made another button of it", async () => {
+  it("does not take what somebody wrote in an editor for the name of a button", async () => {
+    page('<div id="e" contenteditable="true" aria-label="Message"><p id="p">I will pay and delete it</p></div>');
+    expect((await whatIs({ selector: "#e", sends: true })).risky).toEqual([]);
+    expect((await whatIs({ selector: "#p", sends: true })).risky).toEqual([]);
+  });
+
+  const none = { control: "", risky: [] };
+
+  it("looks once more right before each press, also when it was the agent's own action that changed things", async () => {
     page('<button id="b">Next</button>');
     let clicks = 0;
-    input("#b").addEventListener("click", (e) => {
+    const b = input("#b");
+    b.addEventListener("click", () => {
       clicks++;
-      (e.target as Element).textContent = "Pay now";
+      b.textContent = "Pay now";
     });
-    expect((await click({ selector: "#b", clickCount: 2, steady: true })).summary).toMatch(/clicked once only/);
+    const twice = await click({ selector: "#b", clickCount: 2, allowed: none });
+    expect(twice.summary).toMatch(/^Clicked[\s\S]*clicked once only/);
+    await expect(click({ selector: "#b", allowed: none })).rejects.toThrow(/changed after it was looked at/);
+    await expect(press({ selector: "#b", key: "Enter", allowed: none })).rejects.toThrow(/changed after it was looked at/);
     expect(clicks).toBe(1);
+    // the user said yes to exactly this
+    await click({ selector: "#b", allowed: await whatIs({ selector: "#b" }) });
+    expect(clicks).toBe(2);
+    // a label with another name inside the same button
+    b.innerHTML = '<span role="img" aria-label="Bin"><i id="i">x</i></span>';
+    b.setAttribute("aria-label", "Delete all");
+    await expect(click({ selector: "#i", allowed: none })).rejects.toThrow(/changed/);
+  });
+
+  it("does not send a form whose button the typing changed", async () => {
+    page('<form><input id="q" aria-label="Amount"><button>Next</button></form>');
+    let sent = 0;
+    document.querySelector("form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      sent++;
+    });
+    input("#q").addEventListener("input", () => {
+      (document.querySelector("button") as Element).textContent = "Pay 5";
+    });
+    const r = await type({ selector: "#q", text: "5", clear: true, submit: true, allowed: none });
+    expect(r.summary).toMatch(/Not submitted/);
+    expect([sent, input("#q").value]).toEqual([0, "5"]);
+  });
+
+  it("does not open or pick something risky as if it were a choice", async () => {
+    page(
+      '<div role="combobox" id="c" tabindex="0">Action</div><ul role="listbox"><li role="option">Keep</li><li role="option">Delete</li></ul>',
+    );
+    let picked = "";
+    for (const o of document.querySelectorAll("li")) o.addEventListener("click", () => (picked = o.textContent ?? ""));
+    await expect(select({ selector: "#c", values: ["Delete"], asks: true })).rejects.toThrow(/asked before a click on "Delete"/);
+    expect(picked).toBe("");
+    await select({ selector: "#c", values: ["Keep"], asks: true });
+    expect(picked).toBe("Keep");
   });
 
   it("sends a form with the button it named", async () => {

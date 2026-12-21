@@ -5,7 +5,7 @@ import { loadBackground, tick } from "../../support/background.ts";
 const { fake, store, reset, ownedTab } = await loadBackground();
 const secrets = await import("../../../packages/extension/src/background/services/secrets.ts");
 const watch = await import("../../../packages/extension/src/background/services/watch.ts");
-const { sessionCall } = await import("../../../packages/extension/src/background/core/sessions.ts");
+const { sessionsThere, sessionsLost } = await import("../../../packages/extension/src/background/core/sessions.ts");
 const update = await import("../../../packages/extension/src/background/services/update.ts");
 
 beforeEach(reset);
@@ -193,10 +193,13 @@ describe("watches", () => {
     expect(store.watches.map((w) => w.id)).toEqual([theirs]);
     // the same agent after a restart has a new session, and finds what it left
     await watch.stopWatches(theirs);
-    sessionCall("s1")();
     await watch.startWatch(a.id, me, {});
-    sessionCall("s3")();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    sessionsThere(["s3"], true);
+    vi.advanceTimersByTime(5000);
     expect(await watch.stopWatches(undefined, holder("s3"))).toBe(1);
+    vi.useRealTimers();
+    sessionsLost();
     expect(mine).toBeTruthy();
   });
 
@@ -207,38 +210,44 @@ describe("watches", () => {
     const other = holder("s9", "Other");
     await expect(watch.waitForWatch(id, 10, signal(), other)).rejects.toThrow(/started by Agent in another session/);
     expect(await watch.stopWatches(id, other)).toBe(0);
-    // two sessions of one agent: the first is there as long as a call of it runs, or when it calls again
+    // two sessions of one agent: nobody says that the first is gone, or it is there, or not everybody has said
     const twin = holder("twin");
-    const running = sessionCall("s1");
-    sessionCall("twin")();
     expect(await watch.stopWatches(undefined, twin)).toBe(0);
-    await expect(watch.waitForWatch(id, 10, signal(), twin)).rejects.toThrow(/another session/);
-    running();
-    sessionCall("s1")();
-    expect(await watch.stopWatches(id, twin)).toBe(0);
-    // it stopped calling before this one came: a restart, which finds what it left
-    sessionCall("later")();
-    expect(await watch.waitForWatch(id, 10, signal(), holder("later"))).toContain("private");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      sessionsThere(["s1", "twin"], true);
+      vi.advanceTimersByTime(60_000);
+      expect(await watch.stopWatches(id, twin)).toBe(0);
+      await expect(watch.waitForWatch(id, 10, signal(), twin)).rejects.toThrow(/another session/);
+      sessionsThere(["twin"], false);
+      vi.advanceTimersByTime(60_000);
+      expect(await watch.stopWatches(id, twin)).toBe(0);
+      // the bridge says it left: what it was watching is the next one's, but not another agent's
+      sessionsThere(["twin", "s9"], true);
+      vi.advanceTimersByTime(60_000);
+      await expect(watch.waitForWatch(id, 10, signal(), other)).rejects.toThrow(/another session/);
+      expect(await watch.waitForWatch(id, 10, signal(), twin)).toContain("private");
+    } finally {
+      vi.useRealTimers();
+      sessionsLost();
+    }
     // the user's button
     expect(await watch.stopWatches(id)).toBe(1);
-    // nothing is known of the session that started it: it may still be there
-    const lost = /as (w\d+)/.exec(await watch.startWatch(t.id, holder("unheard"), {}))?.[1];
-    expect(await watch.stopWatches(lost, holder("later"))).toBe(0);
   });
 
-  it("knows who called when also after the worker restarted", async () => {
-    sessionCall("before")();
-    sessionCall("after")();
-    sessionCall("before")();
-    await tick(5);
-    vi.resetModules();
-    const again = await import("../../../packages/extension/src/background/core/sessions.ts");
-    again.sessionCall("new")();
-    await again.sessionsKnown;
-    expect(again.alongside("before", "after")).toBe(true);
-    expect(again.alongside("after", "before")).toBe(true);
-    expect(again.alongside("before", "new")).toBe(false);
-    expect(again.alongside("new", "before")).toBe(true);
+  it("gives the other bridges a moment to come back before their agents count as gone", async () => {
+    const t = ownedTab({ url: "https://a.test/" });
+    await watch.startWatch(t.id, me, {});
+    // the process that held the port ended; the second agent's bridge is back a little later
+    sessionsThere(["twin"], true);
+    const stopping = watch.stopWatches(undefined, holder("twin"));
+    await tick(50);
+    sessionsThere(["s1", "twin"], true);
+    expect(await stopping).toBe(0);
+    // the built-in assistant is no bridge's business
+    await watch.startWatch(t.id, holder("assistant", "Assistant"), {});
+    expect(await watch.stopWatches(undefined, holder("twin", "Assistant"))).toBe(0);
+    sessionsLost();
   });
 
   it("tells a page that loads again what it had shown, and another page of the site nothing", async () => {

@@ -2,15 +2,11 @@ import { HelmError } from "@helm/shared/errors";
 import { locateTarget } from "../await.ts";
 import {
   accName,
-  clean,
   deepActiveElement,
   deepElementFromPoint,
   describe,
-  parentOf,
-  refFor,
   resolve,
   roleOf,
-  shadowRootOf,
   type Target,
   type TargetArgs,
   targetOf,
@@ -18,7 +14,7 @@ import {
 import { type ActionResult, center, focusOn, mouse } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { waitIdle } from "../wait.ts";
-import { buttonsOf, defaultButton, editableTarget } from "./type.ts";
+import { type Looked, look } from "./risk.ts";
 
 /** The element the last synthetic hover entered; the next hover leaves it first, as a real pointer would. */
 let hovered: Element | null = null;
@@ -94,112 +90,11 @@ export async function drag(a: { from: string; to?: string; toX?: number; toY?: n
   return { summary: `Dragged ${describe(src)} to ${describe(dst)}` };
 }
 
-/** What a click there counts as a click on: the control itself, also when the target is the icon or text in it. */
-export const CONTROL = "a[href],button,summary,label,input,select,textarea,[role],[onclick],[tabindex]";
-
-/** What does something when it, or anything drawn in it, is clicked. */
-const PRESSABLE = `a[href],button,summary,label,input,select,textarea,${[
-  "button",
-  "link",
-  "menuitem",
-  "menuitemcheckbox",
-  "menuitemradio",
-  "option",
-  "treeitem",
-  "tab",
-  "switch",
-  "checkbox",
-  "radio",
-]
-  .map((r) => `[role=${r}]`)
-  .join()}`;
-/** What may do something, without saying what it is. */
-const BOX = '[onclick],[tabindex]:not([tabindex^="-"])';
-
-type Part = [el: Element, name: string];
-
-/** The text of an element without that of the controls in it. */
-function ownText(el: Element): string {
-  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  let text = "";
-  for (let i = 0; i < 300 && text.length < 300 && walk.nextNode(); i++) {
-    const holder = walk.currentNode.parentElement;
-    if (holder?.matches("script,style")) continue;
-    const inner = holder?.closest(PRESSABLE);
-    if (!inner || inner === el || !el.contains(inner)) text += ` ${walk.currentNode.textContent}`;
-  }
-  return clean(text);
-}
-
-/**
- * What a click on this element presses: the nearest control, also from inside a component, and everything around
- * it that reacts to the click as well. Of what is around a control only its own words count, so that "Cancel" in
- * a box about deleting is still a plain button.
- */
-function pressedBy(el: Element): { control: Element | null; parts: Part[] } {
-  let control: Element | null = null;
-  const parts: Part[] = [];
-  const boxes: Part[] = [];
-  for (let n: Element | null = el; n && n !== document.body; n = n.assignedSlot ?? parentOf(n)) {
-    const given = n.hasAttribute("aria-label") || n.hasAttribute("aria-labelledby");
-    if (n.matches(PRESSABLE)) {
-      parts.push([n, control && !given ? ownText(n) : accName(n)]);
-      control ??= n;
-      const labelled = n.localName === "label" ? (n as HTMLLabelElement).control : null;
-      if (labelled) parts.push([labelled, accName(labelled)]);
-    } else if (control) {
-      if (given && (n.matches(BOX) || shadowRootOf(control)?.host === n)) boxes.push([n, accName(n)]);
-    } else if (n.matches(BOX) || getComputedStyle(n).cursor === "pointer") boxes.push([n, given ? accName(n) : ownText(n)]);
-  }
-  return { control, parts: [...parts, ...boxes] };
-}
-
-/** What Enter in this element presses: the form's default button. A form without one may do anything, so all its buttons. */
-function sentWith(el: Element): Element[] {
-  const form = (el as HTMLInputElement).form ?? el.closest("form");
-  if (!form) return [];
-  const button = defaultButton(form);
-  return button ? [button] : buttonsOf(form);
-}
-
-/**
- * What an action is about to act on, asked before it does: the element, the control it is part of and, with
- * `sends`, the button a form is sent with. With `types` that is the form of the field the text goes to.
- * Without a target it is the point, else the element with the focus.
- */
-export async function whatIs(
-  t: TargetArgs & { x?: number; y?: number; sends?: boolean; types?: boolean },
-): Promise<{ role: string; name: string; names: string[]; refs: string[]; control: string; frame?: boolean }> {
-  const aimed = t.ref || t.selector || t.label;
+/** What an action is about to act on, asked before it does. Without a target it is the point, else the element with the focus. */
+export async function whatIs(t: TargetArgs & { x?: number; y?: number; sends?: boolean; types?: boolean }): Promise<Looked> {
+  if (t.ref || t.selector || t.label) return look((await locateTarget(t)).el, { ...t, aimed: true });
   const at = t.x === undefined || t.y === undefined ? deepActiveElement() : deepElementFromPoint(t.x, t.y);
-  const el = aimed ? (await locateTarget(t)).el : at;
-  if (!el) return { role: "", name: "", names: [], refs: [], control: "" };
-  const pressed = pressedBy(el);
-  const parts: Part[] = [...pressed.parts, [el, accName(el)]];
-  let control = pressed.control;
-  if (t.sends) {
-    // text goes to the field in the target, and keys to what has the focus in it
-    const active = deepActiveElement();
-    const gets = t.types ? editableTarget(el) : aimed && active && el.contains(active) ? active : el;
-    if (gets !== el) {
-      const inner = pressedBy(gets);
-      control = inner.control;
-      parts.push(...inner.parts, [gets, accName(gets)]);
-    }
-    for (const b of [...sentWith(el), ...sentWith(gets)]) parts.push([b, accName(b)]);
-  }
-  const named = parts.filter(([p, name], i) => name && parts.findIndex(([q, other]) => q === p && other === name) === i);
-  // a real click or key goes on into the frame, and what it meets there cannot be told from out here
-  const frame = /^i?frame$/i.test(el.tagName);
-  const holds = control ?? (frame ? el : null);
-  return {
-    role: roleOf(control ?? el.closest(CONTROL) ?? el),
-    name: accName(el),
-    names: named.map(([, name]) => name),
-    refs: named.map(([p]) => refFor(p)),
-    control: holds ? refFor(holds) : "",
-    ...(frame ? { frame } : {}),
-  };
+  return at ? look(at, t) : { role: "", name: "", names: [], risky: [], control: "" };
 }
 
 /** For trusted input and element screenshots: scroll, highlight, return the viewport point. */

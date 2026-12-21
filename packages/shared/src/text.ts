@@ -14,11 +14,28 @@ export function capText(s: string, max: number): string {
   return `${s.slice(0, max)}\n… [truncated ${s.length - max} chars; pass a ref or a higher maxChars to read more]`;
 }
 
-/** Labels of buttons that spend money, move money or destroy data ("Sort order" and "Order history" are not risky). */
-const RISKY =
-  /\b(pay|pay now|buy|buy now|purchase|place (?:your )?order|submit order|order now|complete order|checkout|check out|transfer|send money|wire|delete|remove account|close account|unsubscribe|confirm payment|subscribe)\b/i;
+/**
+ * Labels of buttons that spend money, move money or destroy data ("Sort order" and "Order history" are not risky),
+ * in the languages of the panel and a few more. Word edges are spelled out: \b knows only unaccented letters.
+ */
+const RISKY = new RegExp(
+  `(?<![\\p{L}\\p{M}])(?:${[
+    "pay|buy|purchase|place (?:your )?order|submit order|order now|complete order|checkout|check out|transfer|send money|wire|delete|remove account|close account|unsubscribe|confirm payment|subscribe",
+    // French
+    "payer|acheter|(?:passer|valider|confirmer) (?:la |ma |votre )?commande|commander|virer|virement|transférer|supprimer|effacer|résilier|s['’]abonner|se désabonner|confirmer le paiement",
+    // Spanish and Portuguese
+    "pagar|comprar|realizar (?:el )?pedido|finalizar (?:a )?compra|(?:fazer|finalizar) pedido|transferir|eliminar|borrar|excluir|apagar|suscribirse|darse de baja",
+    // German
+    "bezahlen|jetzt zahlen|kaufen|bestellen|überweisen|löschen|kündigen|abonnieren",
+    // Italian
+    "paga|pagare|acquista|compra|(?:invia|conferma) (?:l['’])?ordine|trasferisci|bonifico|elimina|cancella account|abbonati",
+    // Arabic
+    "(?:ال)?(?:دفع|شراء|تحويل|حذف)|ادفع|اشتر|اشتري|احذف|حذفه|إلغاء الاشتراك|اشترك",
+  ].join("|")})(?![\\p{L}\\p{M}])`,
+  "iu",
+);
 export function isRiskyLabel(label: string): boolean {
-  return RISKY.test(label);
+  return RISKY.test(label.normalize("NFC"));
 }
 
 /** Glob-ish host matcher: "*.bank.com", "paypal.com", "1password.com". */

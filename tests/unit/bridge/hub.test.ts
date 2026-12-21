@@ -100,6 +100,35 @@ describe("hub", () => {
     expect(r.text).toBe("ran browser_tabs");
   });
 
+  it("tells the extension which sessions are there, and when it cannot be sure", async () => {
+    const hub = await makeHub();
+    const ext = await fakeExtension(hub.opts.port);
+    const got = frames(ext);
+    const last = () => got.filter((f) => f.type === "sessions").at(-1);
+    const is = (ids: string[], sure: boolean) => until(() => JSON.stringify([last()?.ids, last()?.sure]) === JSON.stringify([ids, sure]));
+    await hub.call("browser_tabs", {}, 1000, { id: "a", label: "Agent" });
+    await is(["a"], true);
+    const peer = await makeHub(hub.opts.port);
+    expect(peer.mode).toBe("peer");
+    await peer.call("browser_tabs", {}, 1000, { id: "b", label: "Agent" });
+    await is(["a", "b"], true);
+    // a bridge from before this list says nothing: nobody may be taken for gone
+    const old = await rawPeer(hub);
+    await is(["a", "b"], false);
+    old.close();
+    await is(["a", "b"], true);
+    // the first agent ends: the other bridge takes over and says who is left
+    await hub.stop();
+    await until(() => peer.mode === "primary", 5000);
+    const again = frames(await fakeExtension(peer.opts.port));
+    await peer.call("browser_tabs", {}, 1000, { id: "b", label: "Agent" });
+    const third = await makeHub(hub.opts.port);
+    await third.call("browser_tabs", {}, 1000, { id: "c", label: "Agent" });
+    await until(() => JSON.stringify(again.filter((f) => f.type === "sessions").at(-1)?.ids) === '["b","c"]');
+    await third.stop();
+    await until(() => JSON.stringify(again.filter((f) => f.type === "sessions").at(-1)?.ids) === '["b"]');
+  });
+
   it("rejects other origins and missing origins on /ext", async () => {
     const hub = await makeHub();
     await expect(fakeExtension(hub.opts.port, { origin: "https://evil.example" })).rejects.toThrow(/403/);

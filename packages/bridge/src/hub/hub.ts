@@ -96,7 +96,12 @@ export class Hub extends EventEmitter implements ToolCaller {
   private listening: Listening | null = null;
   private ext: SocketLink | null = null;
   private upstream: SocketLink | null = null;
-  private readonly peers = new Set<SocketLink>();
+  /** the peer bridges, and the sessions each speaks for; null until it has said so */
+  private readonly peers = new Map<SocketLink, Set<string> | null>();
+  /** the sessions this process speaks for: one, unless somebody embeds the hub */
+  private readonly own = new Set<string>();
+  /** the last list the extension was sent */
+  private told = "";
   private readonly pending = new PendingCalls();
   private readonly relay = new PeerRelay();
   private readonly secret = randomBytes(24).toString("hex");
@@ -150,7 +155,7 @@ export class Hub extends EventEmitter implements ToolCaller {
     this.pending.failAll(() => new HelmError("NOT_CONNECTED", "The bridge is shutting down."));
     this.relay.extensionLost("The shared Helm bridge is shutting down; retry.");
     this.upstream?.close(1000, "bridge stopping");
-    for (const p of this.peers) p.close(CloseCode.stopping, "bridge stopping");
+    for (const p of this.peers.keys()) p.close(CloseCode.stopping, "bridge stopping");
     this.ext?.close(CloseCode.stopping, "bridge stopping");
     this.upstream = null;
     this.ext = null;
@@ -171,6 +176,10 @@ export class Hub extends EventEmitter implements ToolCaller {
     const link = await this.linkForCall();
     // the link may have closed (or the hub stopped) while we waited: its close handler has already run
     if (this.closing || !link.open) throw new HelmError("NOT_CONNECTED", "The connection to the browser closed; retry.");
+    if (session && !this.own.has(session.id)) {
+      this.own.add(session.id);
+      this.tellSessions();
+    }
     const id = randomUUID();
     const result = this.pending.add(id, tool, link, timeoutMs, () => link.send({ type: "cancel", id }));
     try {
@@ -215,6 +224,25 @@ export class Hub extends EventEmitter implements ToolCaller {
         ? "The Helm bridge is not running."
         : `No browser extension is connected to the Helm bridge on ${this.opts.host}:${this.opts.port}.`,
     );
+  }
+
+  /**
+   * The extension keeps a watch for the session that started it, so it has to know who is there. Only the primary
+   * knows all of them; a peer tells it about its own.
+   */
+  private tellSessions(): void {
+    if (this.mode === "peer") {
+      this.upstream?.send({ type: "sessions", ids: [...this.own], sure: true });
+      return;
+    }
+    const link = this.liveExt();
+    if (!link) return;
+    const ids = [...new Set([...this.own, ...[...this.peers.values()].flatMap((s) => [...(s ?? [])])])].sort();
+    const sure = [...this.peers.values()].every((s) => s !== null);
+    const list = JSON.stringify([ids, sure]);
+    if (list === this.told) return;
+    this.told = list;
+    link.send({ type: "sessions", ids, sure });
   }
 
   private onResult(frame: ResultFrame): void {
@@ -340,6 +368,8 @@ export class Hub extends EventEmitter implements ToolCaller {
       previous.close(CloseCode.replaced, "replaced");
     }
     link.send({ type: "welcome", protocol: PROTOCOL_VERSION, serverVersion: VERSION });
+    this.told = "";
+    this.tellSessions();
     link.startHeartbeat();
     log.info("extension connected", { browser: `${hello.browser.name} ${hello.browser.version}` });
     this.emit("extension", true);
@@ -377,7 +407,8 @@ export class Hub extends EventEmitter implements ToolCaller {
         }
         authed = true;
         clearTimeout(timer);
-        this.peers.add(link);
+        this.peers.set(link, null);
+        this.tellSessions();
         log.info("peer bridge attached", { peers: this.peers.size });
         return;
       }
@@ -385,7 +416,11 @@ export class Hub extends EventEmitter implements ToolCaller {
       if (f.type === "auth") return;
       if (f.type === "ping") link.send({ type: "pong", t: f.t });
       else if (f.type === "cancel") this.relay.cancel(link, f.id, this.liveExt());
-      else if (f.type === "call") {
+      else if (f.type === "sessions") {
+        this.peers.set(link, new Set(f.ids));
+        this.tellSessions();
+      } else if (f.type === "call") {
+        // a peer from before this list says it with its calls, but never all of it: `sure` stays false
         // give a reconnecting extension the same grace our own calls get
         void this.waitForConnection(this.opts.connectGraceMs).then(() => {
           if (link.open) this.relay.forward(link, f, this.liveExt());
@@ -396,6 +431,7 @@ export class Hub extends EventEmitter implements ToolCaller {
       clearTimeout(timer);
       if (!this.peers.delete(link)) return;
       this.relay.peerClosed(link, this.liveExt());
+      this.tellSessions();
     });
     ws.on("error", () => {});
   }
@@ -457,6 +493,7 @@ export class Hub extends EventEmitter implements ToolCaller {
     ws.on("error", () => {});
     log.info(`another session owns port ${this.opts.port}; sharing its extension link`);
     this.setMode("peer");
+    this.tellSessions();
   }
 
   /** The primary bridge exited: try to take over the port, else re-attach to whoever did. */

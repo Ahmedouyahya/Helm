@@ -1,7 +1,7 @@
 import { HelmError, pageKey, truncate, WATCH_LIMITS } from "@helm/shared";
 import type { WatchView } from "../../common/types.ts";
 import { sessionReady } from "../core/carry.ts";
-import { alongside, sessionsKnown } from "../core/sessions.ts";
+import { sessionGone, sessionsSettled } from "../core/sessions.ts";
 import { siteOf, store } from "../core/store.ts";
 import { allowedAt } from "../policy/enforce.ts";
 import type { Holder } from "./agent-tabs.ts";
@@ -48,7 +48,7 @@ let watches: Watch[] = [];
 let counter = 0;
 const waiters = new Set<{ mine: (w: Watch) => boolean; wake: () => void }>();
 
-export const watchReady: Promise<void> = Promise.all([sessionReady, sessionsKnown])
+export const watchReady: Promise<void> = sessionReady
   .then(() => chrome.storage.session.get(KEY))
   .then((got) => {
     const stored = got[KEY];
@@ -93,7 +93,18 @@ async function arm(w: Watch, url: string | undefined): Promise<{ found: boolean;
 /** Is it this caller's to read and end: started by its session, or left by the same agent from before a restart? */
 function belongs(w: Watch, by: Holder | undefined): boolean {
   if (!by?.session || w.session === by.session.id) return true;
-  return w.agent === by.agent && !alongside(w.session, by.session.id);
+  return w.agent === by.agent && sessionGone(w.session);
+}
+
+/** An agent that just restarted asks for what it left: wait until it is clear that its old session is gone. */
+async function whoseIsKnown(id: string | undefined, by: Holder | undefined, signal?: AbortSignal): Promise<void> {
+  const me = by?.session?.id;
+  if (!me || (!id && watches.some((w) => w.session === me))) return;
+  const left = watches.filter((w) => (!id || w.id === id) && w.session !== me && w.agent === by?.agent);
+  await sessionsSettled(
+    left.flatMap((w) => w.session ?? []),
+    signal,
+  );
 }
 
 /** The watches a call means: the one it names if that is its own, else its session's, else those it left before a restart. */
@@ -206,6 +217,8 @@ export async function pruneWatches(): Promise<void> {
 /** End one watch, or all of an agent's; without either, all there are (the user's button). */
 export async function stopWatches(id?: string, by?: Holder): Promise<number> {
   await watchReady;
+  // the user's own stop, and a page Helm may no longer read, wait for nobody
+  if (by) await whoseIsKnown(id, by);
   const gone = meant(id, by);
   if (!gone.length) return 0;
   watches = watches.filter((w) => !gone.includes(w));
@@ -245,6 +258,7 @@ function drain(list: Watch[]): string {
 /** Block until a watch has something new (or `ms` passed, or the call was cancelled). */
 export async function waitForWatch(id: string | undefined, ms: number, signal: AbortSignal, by?: Holder): Promise<string> {
   await watchReady;
+  await whoseIsKnown(id, by, signal);
   const mine = () => meant(id, by);
   if (!mine().length) throw new HelmError("INVALID_ARGS", noWatch(id), 'Start one with browser_watch {action:"start"}.');
   let news = drain(mine());
@@ -272,6 +286,7 @@ export async function waitForWatch(id: string | undefined, ms: number, signal: A
 export async function listWatches(by?: Holder): Promise<string> {
   await watchReady;
   if (!watches.length) return "Nothing is being watched.";
+  await whoseIsKnown(undefined, by);
   const mine = meant(undefined, by);
   return watches
     .map(

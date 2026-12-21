@@ -1,12 +1,14 @@
 import { parseChord } from "@helm/shared/keys";
+import type { Allowed } from "../../common/risk.ts";
 import { locateTarget } from "../await.ts";
 import { deepActiveElement, describe, type TargetArgs, targetOf } from "../dom.ts";
 import { type ActionResult, focusOn, insertText, isTextField, key, mods, moveFocus, nativeSetValue, scrolling } from "../input.ts";
 import { waitIdle } from "../wait.ts";
+import { changedError, still } from "./risk.ts";
 import { scrollTarget } from "./scroll.ts";
 import { submitForm } from "./type.ts";
 
-export async function press(a: TargetArgs & { key: string; repeat?: number }): Promise<ActionResult> {
+export async function press(a: TargetArgs & { key: string; repeat?: number; allowed?: Allowed }): Promise<ActionResult> {
   const chord = parseChord(a.key);
   let el: Element = document.body;
   let pinned = false;
@@ -25,6 +27,7 @@ export async function press(a: TargetArgs & { key: string; repeat?: number }): P
   for (let i = 0; i < (a.repeat ?? 1); i++) {
     // keys go where focus is now (a key may move it), unless the ref could not take focus
     const at = pinned ? el : (deepActiveElement() ?? el);
+    if (!still(at, a.allowed, { sends: true })) throw changedError();
     const go = key(at, "keydown", k, m);
     if (go && (k.text || k.key === "Enter")) key(at, "keypress", k, m);
     if (go) defaultKeyAction(at, k.key, k.text, plain, m);

@@ -8,7 +8,7 @@ import { interceptRules } from "../services/deep/intercept.ts";
 import { clearLog, entries, fillBodies, filterEntries, startCapture, stopCapture, toHar } from "../services/network.ts";
 import { getTab, pageAfter, viewer } from "../services/page.ts";
 import { injectHooks } from "../services/tabs.ts";
-import { assertWebUrl, ok } from "./common.ts";
+import { assertWebUrl, guardScript, ok } from "./common.ts";
 import { byAction, say, type ToolSpecs } from "./types.ts";
 
 const PRESETS = {
@@ -293,6 +293,14 @@ export const powerTools = {
     async run(a, ctx) {
       const blocked = blockedCdpMethod(a.method, a.params);
       if (blocked) throw new HelmError("DENIED", `${a.method} is not available through browser_cdp: ${blocked}`);
+      if (store.settings.confirmRisky && /^Input\.(?!setIgnore)/.test(a.method))
+        throw new HelmError(
+          "DENIED",
+          `${a.method} is not available while the user is asked before risky clicks.`,
+          "Use browser_click, browser_press or browser_type with trusted:true.",
+        );
+      // as the page would read it, without the escapes of the wrapping
+      await guardScript(ctx, JSON.stringify(a.params ?? {}).replace(/\\(.)/g, "$1"));
       const r = await cdp(ctx.tabId, a.method, a.params ?? {});
       const text = JSON.stringify(r, null, 1);
       return ok(text.length > 60_000 ? `${text.slice(0, 60_000)}\n… [truncated]` : text, `CDP ${a.method}`);

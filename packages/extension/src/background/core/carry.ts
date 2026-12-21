@@ -7,7 +7,7 @@
 const KEY = "carried";
 /** A reload takes a second or two; anything older is from a reload that never came back. */
 const MAX_AGE_MS = 120_000;
-const KEEP = ["tabs", "takeover", "everConnected", "closedTabs", "downloads", "documents", "watches", "agentSessions", "flowRec"];
+const KEEP = ["tabs", "takeover", "everConnected", "closedTabs", "downloads", "documents", "watches", "flowRec"];
 
 export async function carryOver(): Promise<void> {
   const session = await chrome.storage.session.get(KEEP);

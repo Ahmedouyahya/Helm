@@ -1,5 +1,6 @@
 import { HelmError } from "@helm/shared/errors";
 import { contentInFirefox } from "../../common/browser.ts";
+import type { Allowed } from "../../common/risk.ts";
 import { locateTarget } from "../await.ts";
 import { isFileInput, takeChooser } from "../chooser.ts";
 import { accName, announce, describe, isVisible, roleOf, type TargetArgs } from "../dom.ts";
@@ -7,6 +8,7 @@ import { type ActionResult, center } from "../input.ts";
 import { overlay } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
 import { dispatchClick } from "./click.ts";
+import { still } from "./risk.ts";
 
 export interface UploadFile {
   name: string;
@@ -24,7 +26,7 @@ const CHOOSER_WAIT_MS = 1_500;
  * button, make one when the button is clicked, or take a drop. Each way ends in something that can be
  * checked, so this never says a file was attached when the page took nothing.
  */
-export async function upload(t: TargetArgs & { files: UploadFile[] }): Promise<ActionResult> {
+export async function upload(t: TargetArgs & { files: UploadFile[]; allowed?: Allowed }): Promise<ActionResult> {
   const { el } = await locateTarget(t);
   const files = t.files.map((f) => new File([bytes(f.base64)], f.name, { type: f.mimeType ?? "application/octet-stream" }));
   const names = files.map((f) => f.name).join(", ");
@@ -41,7 +43,7 @@ export async function upload(t: TargetArgs & { files: UploadFile[] }): Promise<A
   // something to click is clicked first: many pages accept a drop anywhere only to ignore it
   const click = button || Boolean(near) || getComputedStyle(el).cursor === "pointer";
   if (!field && !click && drop(el, files)) return dropped(el, names);
-  if (!field && !submits(el)) field = await chooserOf(el);
+  if (!field && !submits(el)) field = await chooserOf(el, t.allowed);
   field ??= near;
   if (field) {
     attach(field, files);
@@ -110,10 +112,10 @@ function submits(el: Element): boolean {
 }
 
 /** Click the target and see which field the page opens a chooser for. */
-async function chooserOf(el: Element): Promise<HTMLInputElement | undefined> {
+async function chooserOf(el: Element, allowed?: Allowed): Promise<HTMLInputElement | undefined> {
   takeChooser();
   const { x, y } = center(el);
-  await dispatchClick(el, x, y, "left", 1);
+  await dispatchClick(el, x, y, "left", 1, undefined, "fast", () => still(el, allowed));
   const until = Date.now() + CHOOSER_WAIT_MS;
   for (;;) {
     const field = takeChooser();

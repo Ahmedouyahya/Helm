@@ -1,13 +1,14 @@
 import { HelmError } from "@helm/shared/errors";
 import type { Modifier } from "@helm/shared/keys";
+import type { Allowed } from "../../common/risk.ts";
 import { locateTarget } from "../await.ts";
 import { abortCheck } from "../cancel.ts";
-import { accName, announce, deepElementFromPoint, describe, type TargetArgs, targetOf } from "../dom.ts";
+import { announce, deepElementFromPoint, describe, type TargetArgs, targetOf } from "../dom.ts";
 import { clickEvent } from "../effects.ts";
 import { type ActionResult, buttonsMask, center, coveredBy, focusOn, mods, mouse } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
-import { CONTROL } from "./pointer.ts";
+import { CONTROL, changedError, still } from "./risk.ts";
 import { invalidNote } from "./type.ts";
 
 export async function click(
@@ -16,7 +17,7 @@ export async function click(
     clickCount?: number;
     modifiers?: Modifier[];
     natural?: boolean;
-    steady?: boolean;
+    allowed?: Allowed;
   },
 ): Promise<ActionResult> {
   const { el, healed } = await locateTarget(t, true);
@@ -30,16 +31,9 @@ export async function click(
   const invalid = submitter?.type === "submit" && submitter.form && !submitter.formNoValidate ? invalidNote(submitter.form) : "";
   announce(target);
   const elsewhere = leadsElsewhere(el);
-  const again = t.steady ? unchanged(el) : undefined;
-  const taken = await dispatchClick(
-    el,
-    x,
-    y,
-    t.button ?? "left",
-    t.clickCount ?? 1,
-    t.modifiers,
-    t.natural ? "natural" : "fast",
-    again?.same,
+  const count = t.clickCount ?? 1;
+  const { taken, clicks } = await dispatchClick(el, x, y, t.button ?? "left", count, t.modifiers, t.natural ? "natural" : "fast", () =>
+    still(el, t.allowed),
   );
   overlay.ripple();
   await waitIdle(undefined, undefined, true, taken && elsewhere);
@@ -47,27 +41,14 @@ export async function click(
   if (healed) notes.push(healed);
   if (invalid) notes.push(`Form not submitted: ${invalid}`);
   if ((el as HTMLButtonElement).disabled) notes.push("Note: the element is disabled; the click may have had no effect.");
-  if (again?.note) notes.push(again.note);
+  if (clicks < count) notes.push(CHANGED_NOTE);
   if (cover)
     notes.push(`Note: it was covered by ${describe(cover)} - if nothing happened, close the overlay or use deep mode (trusted clicks).`);
-  const verb = t.button === "right" ? "Right-clicked" : (t.clickCount ?? 1) > 1 ? "Double-clicked" : "Clicked";
+  const verb = t.button === "right" ? "Right-clicked" : clicks > 1 ? "Double-clicked" : "Clicked";
   return { summary: [`${verb} ${desc}`, ...notes].join("\n"), target };
 }
 
-/** With "Ask before risky clicks" on, the next click of a double click is for what was asked about, not for what the first made of it. */
-function unchanged(el: Element): { same: () => boolean; note: string } {
-  const control = el.closest(CONTROL) ?? el;
-  const name = accName(control);
-  const check = {
-    note: "",
-    same: () => {
-      const ok = control.isConnected && accName(control) === name;
-      if (!ok) check.note = "Note: the first click changed it, so it was clicked once only.";
-      return ok;
-    },
-  };
-  return check;
-}
+const CHANGED_NOTE = "Note: the first click changed what is there, so it was clicked once only.";
 
 /** Is this (in) a link to another page of the site? One the page handles itself is a promise to go there. */
 function leadsElsewhere(el: Element): boolean {
@@ -76,7 +57,10 @@ function leadsElsewhere(el: Element): boolean {
   return a.origin === location.origin && a.pathname + a.search !== location.pathname + location.search;
 }
 
-/** Click an element the way a mouse does. Resolves to true when the page cancelled the click to handle it itself. */
+/**
+ * Click an element the way a mouse does. `taken`: the page cancelled the click to handle it itself. `ok` is asked
+ * right before each press: a no to the first is an error, a later one ends a double click early.
+ */
 export async function dispatchClick(
   el: Element,
   x: number,
@@ -85,8 +69,8 @@ export async function dispatchClick(
   count: number,
   m?: Modifier[],
   pace: "fast" | "natural" = "fast",
-  again: () => boolean = () => true,
-): Promise<boolean> {
+  ok: () => boolean = () => true,
+): Promise<{ taken: boolean; clicks: number }> {
   let taken = false;
   const natural = pace === "natural";
   const check = abortCheck();
@@ -98,7 +82,11 @@ export async function dispatchClick(
   mouse(el, "mousemove", x, y, md);
   if (natural) await sleep(50 + Math.random() * 80);
   let clicks = 0;
-  for (let i = 1; i <= count && (i === 1 || again()); i++) {
+  for (let i = 1; i <= count; i++) {
+    if (!ok()) {
+      if (i === 1) throw changedError();
+      break;
+    }
     clicks = i;
     mouse(el, "pointerdown", x, y, { ...md, button: b, buttons: buttonsMask(b), detail: i });
     mouse(el, "mousedown", x, y, { ...md, button: b, buttons: buttonsMask(b), detail: i });
@@ -117,7 +105,7 @@ export async function dispatchClick(
   }
   if (button === "right") mouse(el, "contextmenu", x, y, { ...md, button: 2 });
   if (clicks >= 2 && button === "left") mouse(el, "dblclick", x, y, { ...md, button: 0, detail: 2 });
-  return taken;
+  return { taken, clicks };
 }
 
 export async function clickAt(a: {
@@ -127,7 +115,7 @@ export async function clickAt(a: {
   clickCount?: number;
   modifiers?: Modifier[];
   natural?: boolean;
-  steady?: boolean;
+  allowed?: Allowed;
 }): Promise<ActionResult> {
   const el = deepElementFromPoint(a.x, a.y);
   if (!el) throw new HelmError("ELEMENT_NOT_FOUND", `Nothing at ${a.x},${a.y} (viewport is ${innerWidth}×${innerHeight}).`);
@@ -135,10 +123,12 @@ export async function clickAt(a: {
   const target = targetOf(control);
   await overlay.pointAt(a.x, a.y, "Click");
   announce(target);
-  const again = a.steady ? unchanged(el) : undefined;
-  await dispatchClick(el, a.x, a.y, a.button ?? "left", a.clickCount ?? 1, a.modifiers, a.natural ? "natural" : "fast", again?.same);
+  const count = a.clickCount ?? 1;
+  const { clicks } = await dispatchClick(el, a.x, a.y, a.button ?? "left", count, a.modifiers, a.natural ? "natural" : "fast", () =>
+    still(el, a.allowed),
+  );
   overlay.ripple();
   await waitIdle();
-  const note = again?.note ? `\n${again.note}` : "";
+  const note = clicks < count ? `\n${CHANGED_NOTE}` : "";
   return { summary: `Clicked ${describe(el)} at ${Math.round(a.x)},${Math.round(a.y)}${note}`, target };
 }

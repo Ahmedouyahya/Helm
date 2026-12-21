@@ -25,7 +25,7 @@ import {
 } from "../services/page.ts";
 import { defaultTab } from "../services/tabs.ts";
 import { maybeViewer, PDF_TEXT, viewerFile } from "../services/viewer-file.ts";
-import { normalizeUrl, ok, settle, sleep, target, targetName } from "./common.ts";
+import { guardScript, normalizeUrl, ok, settle, sleep, target, targetName } from "./common.ts";
 import { byAction, say, type ToolSpecs } from "./types.ts";
 
 const notMet = (ms: number, why: string) =>
@@ -247,6 +247,7 @@ export const pageTools = {
       }
       let last = "";
       let idleSince = 0;
+      if (a.fn) await guardScript(ctx, a.fn);
       while (a.fn || a.networkIdle) {
         last = "";
         if (a.fn && !(await evalInTab(ctx.tabId, a.fn, 0).catch(() => false))) last = "fn is falsy";
