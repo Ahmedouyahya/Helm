@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Written frames</title>
+<h1>Frames without an address</h1>
+<iframe srcdoc="<button onclick=&quot;this.textContent='Srcdoc done'&quot;>In srcdoc</button>"></iframe>
+<iframe sandbox="allow-scripts" srcdoc="<button onclick=&quot;this.textContent='Sandbox done'&quot;>In sandbox</button>"></iframe>
+<iframe id="blank"></iframe>
+<script>
+  const d = document.getElementById("blank").contentDocument;
+  d.body.innerHTML = "<button>In blank</button>";
+  d.querySelector("button").onclick = (e) => (e.target.textContent = "Blank done");
+</script>

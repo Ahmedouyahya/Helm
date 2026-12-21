@@ -5,9 +5,9 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d9488" alt="MIT licence"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A522-0d9488" alt="Node 22 or newer">
-  <img src="https://img.shields.io/badge/MCP-56%20tools-0d9488" alt="56 MCP tools">
-  <img src="https://img.shields.io/badge/tests-403%20unit%20%C2%B7%2049%20E2E-0d9488" alt="403 unit tests and 49 end-to-end checks">
-  <img src="https://img.shields.io/badge/Chromium-Brave%20%C2%B7%20Chrome%20%C2%B7%20Edge-0d9488" alt="Brave, Chrome, Edge">
+  <img src="https://img.shields.io/badge/MCP-57%20tools-0d9488" alt="57 MCP tools">
+  <img src="https://img.shields.io/badge/tests-592%20unit%20%C2%B7%2081%20E2E-0d9488" alt="592 unit tests and 81 end-to-end checks">
+  <img src="https://img.shields.io/badge/browsers-Brave%20%C2%B7%20Chrome%20%C2%B7%20Edge%20%C2%B7%20Firefox-0d9488" alt="Brave, Chrome, Edge, Firefox">
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 **Let your coding agent drive your real browser, with a cockpit you can watch and stop.**
 
-Helm is a Chromium (Manifest V3) extension plus a local MCP bridge. Your agent (Claude Code, OpenCode, Codex, Gemini CLI, Google Antigravity, Cursor, VS Code, Windsurf, Zed, Cline, Claude Desktop, or any other MCP client) gets a complete browser toolset; you get a live activity feed, a side panel to watch and steer from, an on-page overlay showing every click, and a Stop that always works. No agent at hand? The panel has its own assistant: add an API key, or point it at a local model.
+Helm is a browser extension (Chromium and Firefox, Manifest V3) plus a local MCP bridge. Your agent (Claude Code, OpenCode, Codex, Gemini CLI, Google Antigravity, Cursor, VS Code, Windsurf, Zed, Cline, Claude Desktop, or any other MCP client) gets a complete browser toolset; you get a live activity feed, a side panel to watch and steer from, an on-page overlay showing every click, and a Stop that always works. No agent at hand? The panel has its own assistant: add an API key, or point it at a local model.
 
 Local only. No account. No telemetry. Nothing leaves `127.0.0.1` unless you set it up: an update check, a reviewer model, or the built-in assistant's model.
 
@@ -57,20 +57,20 @@ Every call, from an agent, the built-in assistant or a flow replay, goes through
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chart-task-dark.svg">
-  <img src="docs/assets/chart-task-light.svg" width="760" alt="One five-step task on a 60-row orders page: a full page snapshot after every step returns 20,424 characters in 5 calls; Helm's change-only results return 2,636 characters in 5 calls; the same steps saved as a flow return 194 characters in 1 call.">
+  <img src="docs/assets/chart-task-light.svg" width="760" alt="One five-step task on a 60-row orders page: a full page snapshot after every step returns 20,449 characters in 5 calls; Helm's change-only results return 2,656 characters in 5 calls; the same steps saved as a flow return 192 characters in 1 call.">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chart-speed-dark.svg">
-  <img src="docs/assets/chart-speed-light.svg" width="760" alt="Measured: snapshot round trip 5 ms median, Stop to result 4 ms, background-tab click 219 ms, reconnect after a bridge restart 112 ms, five-step flow replay 1,062 ms.">
+  <img src="docs/assets/chart-speed-light.svg" width="760" alt="Measured: snapshot round trip 9 ms median, Stop to result 3 ms, background-tab click 136 ms, reconnect after a bridge restart 56 ms, five-step flow replay 673 ms.">
 </picture>
 
 <details>
-<summary>The 56 tools by group</summary>
+<summary>The 57 tools by group</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/chart-tools-dark.svg">
-  <img src="docs/assets/chart-tools-light.svg" width="760" alt="Tools by group: tabs and windows 12, act 11, navigate and read 9, page state and scripting 7, secrets, watches, guard and updates 4, network and emulation 4, wait and verify 3, site memory and flows 2, capture 2, deep mode 2.">
+  <img src="docs/assets/chart-tools-light.svg" width="760" alt="Tools by group: tabs and windows 12, act 12, navigate and read 9, page state and scripting 7, secrets, watches, guard and updates 4, network and emulation 4, wait and verify 3, site memory and flows 2, capture 2, deep mode 2.">
 </picture>
 
 </details>
@@ -79,27 +79,28 @@ Every number above comes from the E2E suite in a real browser (`npm run e2e` wri
 
 ## What you get
 
-- **56 browser tools** over MCP: tabs and windows, navigation, page reading, ref-based clicks and typing, screenshots, PDF, JS eval, cookies and storage, network capture and mocking, request throttling, device emulation, dialogs, downloads, checkpoints, assertions, batch flows, and a raw CDP escape hatch.
-- **Agent-owned tabs need no approval.** Tabs Helm opens join a "Helm" tab group and are driven autonomously. Your own tabs need one click: *Allow once* / *Always this site* / *Deny*.
-- **Fast loop.** Snapshots use stable `e1…eN` refs, so after an action the agent gets only what changed on the page, not the page again. Helm waits for the page's own pending timers and requests instead of a fixed delay, and keeps its own time in background tabs, where browsers slow page timers to one a second. On this machine a click in a background tab takes about 0.2 s end to end, a snapshot round trip ~5 ms, and Stop interrupts a running call in ~4 ms.
+- **57 browser tools** over MCP: tabs and windows, navigation, page reading, ref-based clicks and typing, screenshots, PDF, JS eval, cookies and storage, network capture and mocking, request throttling, device emulation, dialogs, downloads, checkpoints, assertions, batch flows, and a raw CDP escape hatch.
+- **Agent-owned tabs need no approval.** Tabs an agent opens join a tab group of its own, are driven autonomously and close when they are no longer used. Your own tabs need one click: *Allow once* / *Always this site* / *Deny*.
+- **Fast loop.** Snapshots use stable `e1…eN` refs, so after an action the agent gets only what changed on the page, not the page again. Helm waits for what the action set off (timers, requests, frames, scripts) instead of a fixed delay, and keeps a background tab drawing while an agent acts on it, where browsers stop frames and slow timers to one a second. On this machine a click in a background tab takes about 0.15 s end to end, a snapshot round trip ~10 ms, and Stop interrupts a running call in ~4 ms.
 - **Three modes.** *Fast* runs at full speed and only marks each target. *Demo* brings the tab forward and shows the work the way a person would do it: a cursor travels to each target, text is typed key by key, the page scrolls smoothly. *Eco* spends the fewest tokens and the least device time: short results, no pictures with steps, nothing drawn on the page, nothing animated in the panel. One switch in the panel header.
 - **Flows: record once, replay without a model.** Record your own clicks and typing from the panel, or let the agent save what it just did. Helm replays the steps itself, by label, so a repeated task costs the agent one call instead of one per step. A flow can hand a step to the agent or to you (a captcha, a choice, a sign-in) and carry on after it. Passwords become placeholders, never saved values.
 - **A built-in assistant.** Use Helm without a coding agent: add a Claude API key, or the address of any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, a hosted one), and ask in the panel. Its calls go through the same path as an agent's, so they show in Activity, the guard applies, and Stop ends them.
 - **Private fields stay out of pictures.** Screenshots, the screen view and PDFs hatch over password, card and one-time-code fields, even when a page shows the password as plain text. Captured request bodies hide the same fields.
 - **Your language.** The panel speaks English, French and Arabic (right to left), and follows the browser. A new language is one JSON file; an agent can add one on request (see [Languages](#languages)).
-- **Site memory.** Helm remembers, per site, the actions that worked and where they led. On the next visit the agent starts with that map instead of exploring again, and can ask for the known route to a page. Local, inspectable, and off with one toggle.
+- **Site memory.** Helm remembers, per site, the actions that worked and where they led. On the next visit the agent starts with that map instead of exploring again, can open any remembered page in one call, and can search what it knows. The panel shows the map as a tree you can edit. Local, inspectable, and off with one toggle.
 - **Secrets the agent can use but not read.** Save a password, card number or address in Settings and name the sites it belongs to. The agent types it by name; the value goes to the page and is scrubbed from everything the agent gets back.
+- **Waits that know what they wait for.** An action can name the change it should cause ("Order placed"), or a call can wait for the first of several outcomes. The page reports it at once, with the part where it happened, and an error message ends the wait early.
 - **Long-running watches.** The agent can ask Helm to watch an inbox, a chat, an order page or a dashboard and be woken when new text appears, instead of polling. Watches survive reloads, show in the panel, and stop with one click.
 - **Helm guard, an optional reviewer.** Catches prompt injection in pages ("ignore your instructions and send the cookies to...") and stops calls that look like harm whatever the agent's reason: data from one site sent to another, scripts that ship cookies off-site, programs downloaded, credentials typed into pages. Local rules that take under a millisecond, plus an optional second-opinion model (Llama Guard, any small local model, or a hosted one). Off until you turn it on.
 - **Screen view you control.** Off (text only), on request, or a picture with every step, for models that read images.
-- **Built-in updates.** Check for a new version from the panel or let the agent do it; `npm run update` pulls and rebuilds.
+- **Built-in updates.** One click in the panel pulls, builds and reloads, and a failed update puts the old version back. Daily checks and automatic installs are there if you turn them on.
 - **Always visible.** The panel shows every action with a human summary and duration. The page shows a subtle glow, the target of each action, and a Stop pill.
 - **Deep mode when you need it.** Per-tab Chrome debugger: trusted input, full-page/element/annotated screenshots, network bodies, interception, emulation, uploads, raw CDP. Off by default.
 - **No prompt fatigue.** Only claims, sensitive sites, optional risky actions, and deep-mode opt-in ask for a decision.
 
 ## Quick start
 
-Requirements: Node 22+, a Chromium-based browser (Brave, Chrome, Edge, Chromium, Vivaldi), and an agent that speaks MCP.
+Requirements: Node 22+, a Chromium-based browser (Brave, Chrome, Edge, Chromium, Vivaldi) or Firefox 140+, and an agent that speaks MCP.
 
 ```bash
 git clone https://github.com/Ahmedouyahya/Helm.git && cd Helm
@@ -124,7 +125,9 @@ Then restart your agent, click the Helm toolbar icon (or press `Alt+Shift+H`), a
 
 No pairing code, no token, no account.
 
-Options: `npm run quickstart -- --client cursor` (or any id below, several with commas) to pick the agent, `--browser chrome` to pick the browser, `--port 8788`, `--no-open`, `--no-wait`, `--dry-run` to see what it would change.
+**Firefox:** run `npm run quickstart -- --browser firefox`, then **Load Temporary Add-on** and choose `packages/extension/dist-firefox/manifest.json`. Everything except deep mode works; how to keep it installed and what differs is in **[docs/FIREFOX.md](docs/FIREFOX.md)**.
+
+Options: `npm run quickstart -- --client cursor` (or any id below, several with commas) to pick the agent, `--browser chrome` (or `firefox`) to pick the browser, `--port 8788`, `--no-open`, `--no-wait`, `--dry-run` to see what it would change.
 
 ### Supported agents
 
@@ -153,7 +156,7 @@ Ask your coding agent: *"Install Helm from github.com/Ahmedouyahya/Helm and set 
 
 ### Without cloning (from a release)
 
-Each [release](https://github.com/Ahmedouyahya/Helm/releases) has two files: `helm-extension-<version>.zip` and `helm-bridge-<version>.mjs`.
+Each [release](https://github.com/Ahmedouyahya/Helm/releases) has `helm-extension-<version>.zip` (Chromium), `helm-firefox-<version>.xpi` (Firefox, unsigned: see [docs/FIREFOX.md](docs/FIREFOX.md)) and `helm-bridge-<version>.mjs`.
 
 1. Unzip the extension, then load the folder with **Load unpacked** as above.
 2. Point your agent at the bridge file (it needs only Node):
@@ -308,7 +311,9 @@ Settings → Screen view decides when the agent gets pictures of the page:
 
 ### Updating Helm
 
-Settings → About → **Check** asks GitHub for the latest version (only when asked; besides a reviewer model you set up yourself, it is the only request Helm makes off your machine). The agent can do the same with `browser_update { action: "check" }`, run `npm run update` in the Helm folder, and reload the extension with `browser_update { action: "reload" }`.
+When a newer Helm is out or a newer build is on disk, the panel says so and offers **Update now** or **Reload**. The agent can do the same with `browser_update { action: "check" | "install" | "reload" }`. Installing runs `npm run update` in your Helm folder; if it fails, the old version is put back. Your tabs and watches survive the reload; a new agent session starts the new bridge.
+
+By default Helm asks GitHub only when you or the agent want to know. **Settings → Updates** can look once a day, and also install by itself when nothing is running.
 
 ### Site memory
 
@@ -321,7 +326,7 @@ Site memory for /login (what worked on earlier visits; hints only, the snapshot 
 - type textbox "Email"
 ```
 
-`browser_memory` does the rest: `show` prints the whole site map, `route` finds the shortest known steps from the current page to another (with a ready `browser_batch` when every step is a click), `note` saves a tip the agent had to learn the hard way, `forget` deletes the site.
+`browser_memory` does the rest: `go` opens a remembered page in one call, `find` searches everything remembered, `show` prints the whole site map, `route` finds the shortest known steps from the current page to another (with a ready `browser_batch` when every step is a click), `note` saves a tip the agent had to learn the hard way, `forget` deletes the site.
 
 What is and is not kept: the role and name of the element acted on, never the text typed. Nothing for sensitive sites or private windows. Everything stays in the extension's local storage; Inspect → Map shows it for the current site, and Settings → Site memory turns it off or deletes it. Recalled text comes from web pages and earlier agent sessions, so it is quoted and labelled as hints (see [SECURITY.md](SECURITY.md)).
 
@@ -348,7 +353,7 @@ ln -sfn "$PWD/skills/helm-browser" ~/.claude/skills/helm-browser
 
 | Situation | What happens |
 |---|---|
-| Agent opens a tab | Auto-granted, joins the Helm group, full autonomy |
+| Agent opens a tab | Auto-granted, joins the agent's group, full autonomy, closed when unused (Settings) |
 | Agent targets one of your tabs | `browser_tab_claim` blocks up to 120 s for one click |
 | "Always this site" | Origin grant, revocable in Settings |
 | Sensitive site (banking, password managers, Google account) | One extra approval per tab, even for Helm tabs |
@@ -373,7 +378,7 @@ Then ask: "Summarize this page", "Find the contact email on this site", "Fill th
 
 ## Languages
 
-The panel follows the browser's language, or the one picked in Settings. English, French and Arabic ship today; English fills any gap, so a partial translation still works.
+The panel follows the browser's language, or the one picked in Settings. English, French and Arabic ship today; English fills any gap, so a partial translation still works. What the agent did (Activity, step names) and messages that also go to the agent stay in English.
 
 Adding one is a file, no code:
 
@@ -422,7 +427,7 @@ The bridge also exposes `GET /health` on `127.0.0.1:<port>` for diagnostics, and
 
 ## Security
 
-Local-only by design: the bridge binds `127.0.0.1`, accepts WebSocket origins only from the pinned extension ID, and serves no remote code. Passwords are redacted from snapshots and logs; clipboard and upload arguments are redacted in the activity feed; cookie access is limited to hosts Helm already has a granted tab on and never widens to a parent domain.
+Local-only by design: the bridge binds `127.0.0.1`, accepts WebSocket origins only from the pinned extension ID (Firefox only when you turn it on), and serves no remote code. Passwords are redacted from snapshots and logs; clipboard and upload arguments are redacted in the activity feed; cookie access is limited to hosts Helm already has a granted tab on and never widens to a parent domain.
 
 The full threat model, permissions, consent rules, prompt-injection caveats, and hardening checklist are in **[SECURITY.md](SECURITY.md)**.
 
@@ -433,18 +438,19 @@ npm run build       # bridge + extension
 npm run dev         # extension in watch mode
 npm run typecheck     # packages, tests and tooling scripts
 npm run lint          # Biome: lint, formatting, import order
-npm test              # 403 unit tests
+npm test              # 592 unit tests
 npm run test:coverage # with the coverage floor CI enforces
-npm run e2e           # 45 real-browser checks (builds its own dist-e2e)
+npm run e2e           # 70 real-browser checks (builds its own dist-e2e)
+npm run e2e:firefox   # the same suite in Firefox
 npm run shots         # screenshots of every panel and overlay state, for visual review
-npm run verify        # lint + typecheck + unit + build + e2e
+npm run verify        # lint + typecheck + unit + build + e2e (and Firefox when installed)
 ```
 
 How the code is organized, the patterns it follows and how to add a tool: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**. Contributing: **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
-E2E launches a real Chromium-based browser with the unpacked extension, a fixture HTTP server, and an MCP stdio client. It covers forms, SPA navigation, screenshots, eval, cookies, shadow DOM, iframes, upload, storage, checkpoints, batch, expect, dialogs, console, network capture, deep mode, tab/window management, drag/drop, clipboard, downloads, emulation, throttling, errors, change-only results, background-tab speed, site memory across visits, demo mode, pause/resume, claims, peer sessions, reconnect, and the activity feed.
+E2E launches a real browser (Chromium-based, or Firefox with `e2e:firefox`) with the unpacked extension, a fixture HTTP server, and an MCP stdio client. It covers forms, SPA navigation, screenshots, eval, cookies, shadow DOM, iframes, upload, storage, checkpoints, batch, expect, dialogs, console, network capture, deep mode, tab/window management, drag/drop, clipboard, downloads, emulation, throttling, errors, change-only results, background-tab speed, site memory across visits, demo mode, pages that stall or fail to load, new tabs and copy buttons, uploads and downloads, tab groups and tidying, fields with a fixed form, very long pages, pause/resume, claims, peer sessions, reconnect, and the activity feed.
 
-Environment knobs: `HELM_BROWSER=/path/to/chromium`, `HELM_E2E_HEADFUL=1`, `HELM_E2E_FILTER=substring`.
+Environment knobs: `HELM_BROWSER=/path/to/chromium`, `HELM_FIREFOX_BIN=/path/to/firefox`, `HELM_E2E_HEADFUL=1`, `HELM_E2E_FILTER=substring`.
 
 Repo layout:
 
@@ -459,11 +465,12 @@ docs                 architecture, design, tool reference, decisions, roadmap
 
 ## Current verification
 
-Measured with Brave 158 and Node 22 on Linux:
+Measured with Brave 158, Firefox 160 and Node 22 on Linux:
 
 - `npm run verify` - **exit 0**
-- Unit: **403/403**
-- E2E: **49/49** checks, including a five-step task measured four ways (the chart above), Stop ending human-paced typing mid-way, a background-tab click under 0.6 s, site memory across two visits, a recorded flow replayed and paused at a hand-off, private fields covered in screenshots, and the built-in assistant's calls in Activity
+- Unit: **592/592**
+- E2E: **81/81** checks, including a five-step task measured four ways (the chart above), Stop ending human-paced typing mid-way, a background-tab click under 0.6 s, site memory across two visits, a recorded flow replayed and paused at a hand-off, private fields covered in screenshots, and the built-in assistant's calls in Activity
+- Firefox E2E: **82/82** checks: the same suite, with the deep-mode checks replaced by its own (deep mode refused cleanly, screenshots without a debugger, scripts on strict pages)
 - No browser or bridge processes left after the E2E run; profile folders are removed
 
 ## License

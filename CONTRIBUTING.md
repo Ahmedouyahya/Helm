@@ -7,7 +7,7 @@ Thanks for helping. Helm drives a real browser on someone's machine, so the bar 
 ```bash
 npm ci
 npm run build
-npm run verify     # lint + typecheck + unit + build + real-browser E2E
+npm run verify     # lint + typecheck + unit + build + real-browser E2E (Firefox too when installed)
 ```
 
 Node 22 or newer. E2E needs a Chromium-based browser that honours `--load-extension` (Chromium, Brave, or Chrome for Testing); point `HELM_BROWSER` at it if it is not found. Branded Google Chrome no longer loads unpacked extensions from the command line.
@@ -55,7 +55,7 @@ A new English string goes into `en.json` and is used through `t("key")`; other l
 | Unit (node) | `tests/unit/*.test.ts` | `npm test` |
 | Unit (jsdom, content scripts and panel) | files starting with `// @vitest-environment jsdom` | `npm test` |
 | Background worker | `tests/unit/background/*` with `tests/support/chrome-fake.ts` | `npm test` |
-| End to end | `scripts/e2e.mjs` and `tests/fixtures` | `npm run e2e` (`HELM_E2E_FILTER=substring` to run a subset) |
+| End to end | `scripts/e2e.mjs` and `tests/fixtures` | `npm run e2e`, `npm run e2e:firefox` (`HELM_E2E_FILTER=substring` to run a subset) |
 
 ## Commits
 

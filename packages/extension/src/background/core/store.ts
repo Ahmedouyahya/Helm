@@ -1,10 +1,13 @@
 import { ACTIVITY_CAP, DEFAULT_SENSITIVE_SITES, hostMatches, VERSION } from "@helm/shared";
+import { isExtensionPage } from "../../common/scriptable.ts";
 import {
   type Activity,
   type Approval,
+  type ClosedTab,
   type ConnState,
   DEFAULT_SETTINGS,
   type DialogPolicy,
+  type DownloadView,
   type FlowPauseView,
   type FlowRecordingView,
   type PanelEvent,
@@ -14,9 +17,11 @@ import {
   type Shot,
   type TabView,
   type TaskInfo,
+  type UpdateState,
   type WatchView,
 } from "../../common/types.ts";
 import { browserInfo } from "./browser-info.ts";
+import { sessionReady } from "./carry.ts";
 import {
   PERSIST_DEBOUNCE_MS,
   PERSISTED_RESULT_CHARS,
@@ -26,6 +31,7 @@ import {
   STATE_DEBOUNCE_MS,
   TASK_GAP_MS,
 } from "./config.ts";
+import { deepSupported } from "./firefox.ts";
 
 export interface TabMeta {
   owned: boolean;
@@ -35,6 +41,11 @@ export interface TabMeta {
   label?: string;
   agent?: string;
   lastUsed: number;
+  /** when Helm got the tab, and when the user last had it in front of them: neither counts as unused */
+  since?: number;
+  seen?: number;
+  /** the user wants it left open */
+  keep?: boolean;
   lease?: { session: string; agent: string; at: number };
   dialogPolicy?: DialogPolicy;
   promptText?: string;
@@ -66,6 +77,10 @@ class Store {
   activity: Activity[] = [];
   approvals = new Map<string, Approval>();
   running = new Map<string, Running>();
+  /** tabs Helm closed lately, newest first (services/agent-tabs.ts) */
+  closedTabs: ClosedTab[] = [];
+  /** files that came from agent work, newest first (services/downloads.ts) */
+  downloads: DownloadView[] = [];
   task: TaskInfo | null = null;
   shots: Shot[] = [];
   /** Per tab: the last whole snapshot an agent session was given, the baseline for change-only results. */
@@ -75,6 +90,10 @@ class Store {
   /** flow recording and paused runs, as the panel shows them (kept current by services/flows.ts) */
   flowRecording: FlowRecordingView | null = null;
   flowPaused: FlowPauseView[] = [];
+  /** tabs of every recording and paused run, also those a step opened */
+  flowTabs = new Set<number>();
+  /** a newer Helm, as the panel shows it (kept current by services/update.ts) */
+  update: UpdateState = {};
   conn: ConnState = { status: "disconnected", port: DEFAULT_SETTINGS.port, everConnected: false, since: Date.now() };
   browser = "Chromium";
   panels = new Set<chrome.runtime.Port>();
@@ -89,6 +108,9 @@ class Store {
 
   /** False until settings were read back: never write defaults over settings we failed to read. */
   private localLoaded = false;
+  /** what is in storage already, so unchanged parts are not written again */
+  private savedLocal = "";
+  private savedShots = "";
 
   private async load(): Promise<void> {
     try {
@@ -99,12 +121,23 @@ class Store {
       this.grants = new Set(local.grants ?? []);
       this.paused = Boolean(local.paused);
       this.tourSeen = Boolean(local.tourSeen);
-      const session = (await chrome.storage.session.get(["tabs", "activity", "takeover", "shots", "everConnected"])) as {
+      await sessionReady;
+      const session = (await chrome.storage.session.get([
+        "tabs",
+        "activity",
+        "takeover",
+        "shots",
+        "everConnected",
+        "closedTabs",
+        "downloads",
+      ])) as {
         tabs?: [number, TabMeta][];
         activity?: Activity[];
         takeover?: boolean;
         shots?: Shot[];
         everConnected?: boolean;
+        closedTabs?: ClosedTab[];
+        downloads?: DownloadView[];
       };
       const live = new Set((await chrome.tabs.query({})).map((t) => t.id));
       this.tabs = new Map((session.tabs ?? []).filter(([id]) => live.has(id)));
@@ -114,6 +147,8 @@ class Store {
       );
       this.takeover = Boolean(session.takeover);
       this.shots = session.shots ?? [];
+      this.closedTabs = session.closedTabs ?? [];
+      this.downloads = session.downloads ?? [];
       this.conn.everConnected = Boolean(session.everConnected);
       if (__HELM_E2E__) this.settings.port = 0;
       this.conn.port = this.settings.port;
@@ -194,7 +229,13 @@ class Store {
   async persist(): Promise<void> {
     if (this.localLoaded) {
       try {
-        await chrome.storage.local.set({ settings: this.settings, grants: [...this.grants], paused: this.paused, tourSeen: this.tourSeen });
+        const local = { settings: this.settings, grants: [...this.grants], paused: this.paused, tourSeen: this.tourSeen };
+        // this part is on disk and seldom changes, while the rest changes several times per action
+        const text = JSON.stringify(local);
+        if (text !== this.savedLocal) {
+          await chrome.storage.local.set(local);
+          this.savedLocal = text;
+        }
       } catch (e) {
         console.warn("[helm] could not save settings", e);
       }
@@ -204,9 +245,16 @@ class Store {
         tabs: [...this.tabs.entries()],
         activity: this.activity.map((a) => ({ ...a, result: a.result?.slice(0, PERSISTED_RESULT_CHARS) })),
         takeover: this.takeover,
-        shots: shotsWithin(this.shots.slice(-SHOTS_PERSISTED), SHOTS_PERSIST_BUDGET),
         everConnected: this.conn.everConnected,
+        closedTabs: this.closedTabs,
+        downloads: this.downloads,
       });
+      // up to megabytes of pictures: written only when there is a new one
+      const ids = this.shots.map((s) => s.id).join();
+      if (ids !== this.savedShots) {
+        await chrome.storage.session.set({ shots: shotsWithin(this.shots.slice(-SHOTS_PERSISTED), SHOTS_PERSIST_BUDGET) });
+        this.savedShots = ids;
+      }
     } catch (e) {
       console.warn("[helm] could not save session state", e);
     }
@@ -229,11 +277,12 @@ class Store {
 
   // ───────── activity ─────────
 
-  addActivity(a: Activity): void {
+  /** `counts`: false for something Helm did by itself, which is not a step of the agent's task. */
+  addActivity(a: Activity, counts = true): void {
     this.activity.push(a);
     if (this.activity.length > ACTIVITY_CAP) this.activity.splice(0, this.activity.length - ACTIVITY_CAP);
     const now = Date.now();
-    if (!a.parent) {
+    if (!a.parent && counts) {
       if (!this.task || now - this.task.lastAt > TASK_GAP_MS) this.task = { started: now, steps: 0, lastAt: now };
       this.task.steps++;
       this.task.lastAt = now;
@@ -302,7 +351,7 @@ class Store {
       const granted = this.isGranted(t.id, t.url);
       // show every Helm tab, plus the tabs of the focused window so the user can grant them
       if (!granted && !m?.deep && t.windowId !== focusedWindow) continue;
-      if (!granted && t.url?.startsWith("chrome-extension://")) continue;
+      if (!granted && isExtensionPage(t.url)) continue;
       views.push({
         id: t.id,
         windowId: t.windowId,
@@ -318,15 +367,19 @@ class Store {
         pinned: t.pinned,
         audible: t.audible,
         muted: t.mutedInfo?.muted,
+        keep: m?.keep,
       });
     }
     return {
       version: VERSION,
       browser: this.browser,
+      deepSupported: deepSupported(),
       conn: { ...this.conn },
       paused: this.paused,
       takeover: this.takeover,
       tabs: views,
+      closedTabs: this.closedTabs,
+      downloads: this.downloads,
       approvals: [...this.approvals.values()],
       running: [...this.running.values()],
       task: this.task,
@@ -337,6 +390,7 @@ class Store {
       watches: this.watches,
       flowRecording: this.flowRecording,
       flowPaused: this.flowPaused,
+      update: this.update,
     };
   }
 }

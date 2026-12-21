@@ -79,7 +79,24 @@ export function toolJsonSchema(def: ToolDef): ObjectJsonSchema {
   const js = z.toJSONSchema(def.schema, { target: "draft-7", io: "input", unrepresentable: "any" }) as Record<string, unknown>;
   delete js.$schema;
   if (js.type !== "object") return { type: "object", properties: {} };
-  return { ...js, type: "object", properties: (js.properties ?? {}) as ObjectJsonSchema["properties"] };
+  return trimmed({ ...js, type: "object", properties: (js.properties ?? {}) as ObjectJsonSchema["properties"] });
+}
+
+/**
+ * The same schema without what says nothing: zod writes the safe-integer range on every integer and
+ * "keys are strings" on every record. Every agent reads the whole catalogue at the start of every session.
+ */
+function trimmed<T>(node: T): T {
+  if (Array.isArray(node)) return node.map(trimmed) as T;
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (k === "minimum" && v === Number.MIN_SAFE_INTEGER) continue;
+    if (k === "maximum" && v === Number.MAX_SAFE_INTEGER) continue;
+    if (k === "propertyNames" && JSON.stringify(v) === '{"type":"string"}') continue;
+    out[k] = trimmed(v);
+  }
+  return out as T;
 }
 
 export const UNTRUSTED_NOTE =

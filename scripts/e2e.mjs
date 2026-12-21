@@ -1,27 +1,37 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-// End-to-end: fixture server + Brave/Chromium with the unpacked extension + a real MCP stdio client.
-// Usage: npm run e2e  (env: HELM_BROWSER=/path/to/chromium, HELM_E2E_HEADFUL=1, HELM_E2E_FILTER=substring)
+// End-to-end: fixture server + a real browser with the unpacked extension + a real MCP stdio client.
+// Usage: npm run e2e             Brave/Chromium (env: HELM_BROWSER=/path/to/chromium)
+//        npm run e2e:firefox     Firefox (env: HELM_FIREFOX_BIN=/path/to/firefox); --if-installed skips when there is none
+// Both: HELM_E2E_HEADFUL=1, HELM_E2E_FILTER=substring|another, HELM_E2E_NO_BUILD=1 (use the test build that is there)
 import { inflateSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import WebSocket from "ws";
+import { findFirefox, launchFirefox } from "./lib-firefox.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 // The E2E build (dist-e2e) exposes the __helm test hook and connects only to the port this harness sets.
-const extDir = join(root, "packages/extension/dist-e2e");
+const FIREFOX = process.argv.includes("--firefox");
+if (FIREFOX && process.argv.includes("--if-installed") && !findFirefox()) {
+  console.log("Firefox is not installed: skipping its end-to-end run");
+  process.exit(0);
+}
+const extDir = join(root, FIREFOX ? "packages/extension/dist-firefox-e2e" : "packages/extension/dist-e2e");
 const bridgeEntry = join(root, "packages/bridge/dist/index.js");
 const fixtures = join(root, "tests/fixtures");
 const FILTER = process.env.HELM_E2E_FILTER ?? "";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(...a);
 
-{
+// two runs at the same time (one per browser) must not rebuild under each other: build once, then set this
+if (process.env.HELM_E2E_NO_BUILD !== "1") {
   const b = spawnSync(process.execPath, [join(root, "packages/extension/build.mjs")], {
     env: { ...process.env, HELM_E2E: "1" },
     stdio: "inherit",
@@ -46,6 +56,34 @@ function fixtureServer() {
     if (p === "/api/data.json") {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       return res.end(JSON.stringify({ msg: "real" }));
+    }
+    if (p === "/ticker.html") {
+      // a status page that loads itself again and has one more line each time, five times
+      const n = Math.min(5, Number(url.searchParams.get("n") ?? 0));
+      const lines = Array.from({ length: n + 1 }, (_, i) => `<p>Order ${100 + i} arrived</p>`).join("");
+      const next = n < 5 ? `<script>setTimeout(() => location.replace("/ticker.html?n=${n + 1}"), 900)</script>` : "";
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(`<!doctype html><title>Status</title><h1>Status</h1>${lines}${next}`);
+    }
+    if (p === "/never") return; // left open: a file that never comes
+    if (p === "/slow.bin") {
+      // 1.5 s in ten parts, so a wait has something to wait for
+      const part = Buffer.alloc(20_000, 1);
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": part.length * 10 });
+      let n = 0;
+      const timer = setInterval(() => {
+        res.write(part);
+        if (++n === 10) {
+          clearInterval(timer);
+          res.end();
+        }
+      }, 150);
+      req.on("close", () => clearInterval(timer));
+      return;
+    }
+    if (p === "/doc.pdf") {
+      res.writeHead(200, { "content-type": "application/pdf" });
+      return res.end("%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF");
     }
     if (p === "/csp.html") {
       res.writeHead(200, {
@@ -120,7 +158,19 @@ function findBrowser() {
 }
 
 async function launch(headful) {
+  if (FIREFOX) return launchFirefox({ extDir, headful });
   const profile = mkdtempSync(join(tmpdir(), "helm-e2e-"));
+  // set as a preference: the DevTools command for it also overrides the names extensions give to files
+  const downloads = mkdtempSync(join(tmpdir(), "helm-e2e-dl-"));
+  mkdirSync(join(profile, "Default"));
+  writeFileSync(
+    join(profile, "Default/Preferences"),
+    JSON.stringify({
+      // as for anybody who loads an unpacked extension: without it the browser turns Helm off when it reloads
+      extensions: { ui: { developer_mode: true } },
+      download: { default_directory: downloads, prompt_for_download: false, directory_upgrade: true },
+    }),
+  );
   const args = [
     `--user-data-dir=${profile}`,
     "--no-first-run",
@@ -146,19 +196,21 @@ async function launch(headful) {
   const [port, path] = readFileSync(portFile, "utf8").trim().split("\n");
   const cdp = new Cdp(`ws://127.0.0.1:${port}${path}`);
   await cdp.open();
-  let sw;
-  for (let i = 0; i < 60 && !sw; i++) {
-    const { targetInfos } = await cdp.send("Target.getTargets");
-    sw = targetInfos.find((t) => t.type === "service_worker" && t.url.startsWith(`chrome-extension://${EXT_ID}/`));
-    if (!sw) await sleep(200);
-  }
-  if (!sw) {
-    proc.kill("SIGKILL");
+  let sessionId;
+  const findWorker = async () => {
+    for (let i = 0; i < 60 && !sessionId; i++) {
+      const { targetInfos } = await cdp.send("Target.getTargets");
+      const sw = targetInfos.find((t) => t.type === "service_worker" && t.url.startsWith(`chrome-extension://${EXT_ID}/`));
+      // on a busy machine the first worker may be replaced between the two calls
+      if (sw) sessionId = (await cdp.send("Target.attachToTarget", { targetId: sw.targetId, flatten: true }).catch(() => null))?.sessionId;
+      if (!sessionId) await sleep(200);
+    }
+  };
+  await findWorker();
+  if (!sessionId) {
+    process.kill(-proc.pid, "SIGKILL");
     throw new Error(`extension service worker did not start (headful=${headful})`);
   }
-  const downloads = mkdtempSync(join(tmpdir(), "helm-e2e-dl-"));
-  await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: downloads, eventsEnabled: false }).catch(() => {});
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: sw.targetId, flatten: true });
   const evalSw = async (expression) => {
     const r = await cdp.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, sessionId);
     if (r.exceptionDetails) throw new Error(`SW eval failed: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
@@ -169,6 +221,10 @@ async function launch(headful) {
     cdp,
     evalSw,
     downloads,
+    detach: () => {
+      sessionId = undefined;
+    },
+    reattach: findWorker,
     close: async () => {
       cdp.close();
       const killGroup = (sig) => {
@@ -187,11 +243,16 @@ async function launch(headful) {
   };
 }
 
-async function mcpClient(port, label = "e2e") {
+async function mcpClient(port, label = "e2e", firefox = FIREFOX) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [bridgeEntry],
-    env: { ...process.env, HELM_PORT: String(port), HELM_LOG_LEVEL: process.env.HELM_LOG_LEVEL ?? "warn" },
+    env: {
+      ...process.env,
+      HELM_PORT: String(port),
+      HELM_FIREFOX: firefox ? "1" : "",
+      HELM_LOG_LEVEL: process.env.HELM_LOG_LEVEL ?? "warn",
+    },
     stderr: "inherit",
   });
   const client = new Client({ name: `helm-${label}`, version: "1.0.0" });
@@ -270,7 +331,7 @@ async function main() {
   log(`extension connected in ${await waitConnected()} ms`);
 
   const test = async (name, fn) => {
-    if (FILTER && !name.includes(FILTER)) return;
+    if (FILTER && !FILTER.split("|").some((f) => name.includes(f))) return;
     const t0 = performance.now();
     try {
       const note = await fn();
@@ -388,6 +449,10 @@ async function main() {
     assert(!opened.isError, opened.text);
     const blocked = await call("browser_eval", { code: "({ sum: 1+1 })" });
     assert(blocked.isError && /Content-Security-Policy|CSP/i.test(blocked.text), blocked.text);
+    if (FIREFOX) {
+      assert(!/deep mode/i.test(blocked.text), `suggests deep mode where there is none: ${blocked.text}`);
+      return "no way around it in Firefox: the agent is told to read and act by refs";
+    }
     await evalSw("__helm.store.settings.autoDeep = true");
     try {
       const r = await call("browser_eval", { code: "({ sum: 1+1, title: document.title })" });
@@ -567,35 +632,96 @@ async function main() {
     assert(/GET 200 \S+ .*\/api\/data\.json/.test(d.text), d.text);
   });
 
-  await test("deep mode: network mock, full-page screenshot, trusted click, PDF", async () => {
-    const denied = await call("browser_intercept", { action: "list" });
-    assert(denied.isError && /DEEP_MODE_REQUIRED/.test(denied.text), denied.text);
-    await evalSw("__helm.store.settings.autoDeep = true");
-    const add = await call("browser_intercept", { action: "add", rule: { url: "*/api/data.json", do: "mock", body: '{"msg":"mocked"}' } });
-    assert(!add.isError, add.text);
-    await call("browser_history", { action: "reload", snapshot: false });
-    const w = await call("browser_wait_for", { text: "msg: mocked", timeoutMs: 5000 });
-    assert(!w.isError, w.text);
-    const tabs = await call("browser_tabs");
-    assert(/deep/.test(tabs.text), tabs.text);
-    const full = await call("browser_screenshot", { mode: "full" });
-    assert(!full.isError && Buffer.from(full.images[0].data, "base64").length > 1024, full.text);
-    const pdfPath = join(tmpdir(), `helm-e2e-${Date.now()}.pdf`);
-    const pdf = await call("browser_pdf", { path: pdfPath });
-    assert(!pdf.isError && existsSync(pdfPath) && readFileSync(pdfPath).subarray(0, 4).toString() === "%PDF", pdf.text);
-    rmSync(pdfPath, { force: true });
-    await call("browser_navigate", { url: `${base}/form.html`, snapshot: false });
-    const r = await call("browser_snapshot");
-    await call("browser_type", { ref: refOf(r.text, /textbox "Email"/), text: "trusted@example.com", snapshot: false });
-    await call("browser_type", { ref: refOf(r.text, /textbox "Password"/), text: "pw", snapshot: false });
-    const c = await call("browser_click", { ref: refOf(r.text, /button "Sign in"/) });
-    assert(/trusted/.test(c.text) && /Welcome, trusted@example\.com/.test(c.text), c.text);
-    const cdp = await call("browser_cdp", { method: "Runtime.evaluate", params: { expression: "1+1", returnByValue: true } });
-    assert(/"value": 2/.test(cdp.text), cdp.text);
-    await call("browser_intercept", { action: "clear" });
-    await call("browser_deep_mode", { enable: false });
-    await evalSw("__helm.store.settings.autoDeep = false");
-  });
+  if (FIREFOX)
+    await test("no deep mode: its tools say so at once, without asking the user", async () => {
+      const tools = [
+        ["browser_deep_mode", { enable: true }],
+        ["browser_intercept", { action: "list" }],
+        ["browser_emulate", { device: "iphone-15" }],
+        ["browser_throttle", { preset: "offline" }],
+        ["browser_pdf", { path: join(tmpdir(), "never.pdf") }],
+        ["browser_cdp", { method: "Runtime.evaluate", params: { expression: "1" } }],
+        ["browser_network", { action: "dump", includeBodies: true }],
+        ["browser_press", { key: "a", trusted: true }],
+      ];
+      for (const autoDeep of [false, true]) {
+        await evalSw(`(__helm.store.settings.autoDeep = ${autoDeep}, true)`);
+        for (const [name, args] of tools) {
+          const r = await call(name, args);
+          assert(r.isError && /\[UNSUPPORTED\]/.test(r.text) && /Firefox/.test(r.text) && r.ms < 2000, `${name}: ${r.text}`);
+        }
+      }
+      await evalSw("(__helm.store.settings.autoDeep = false, true)");
+      assert((await evalSw("__helm.store.approvals.size")) === 0, "the user was asked for something impossible");
+    });
+
+  if (FIREFOX)
+    await test("screenshots: whole page and background tabs, without a debugger", async () => {
+      const front = await call("browser_tab_open", { url: `${base}/nav-target.html`, active: true, snapshot: false });
+      const frontId = Number(/Opened tab (\d+)/.exec(front.text)?.[1]);
+      const o = await call("browser_tab_open", { url: `${base}/long.html`, snapshot: false });
+      const tab = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+      const page = JSON.parse(
+        (
+          await call("browser_eval", {
+            code: "({ h: document.documentElement.scrollHeight, v: innerHeight, dpr: devicePixelRatio })",
+            tabId: tab,
+          })
+        ).text,
+      );
+      const shot = async (args) => {
+        const r = await call("browser_screenshot", { tabId: tab, ...args });
+        assert(!r.isError, r.text);
+        return decodePng(Buffer.from(r.images[0].data, "base64"));
+      };
+      const full = await shot({ mode: "full" });
+      assert(page.h > page.v && Math.abs(full.h - page.h * page.dpr) <= 2, `full page is ${full.h}px, the page ${page.h}px`);
+      const view = await shot({});
+      assert(Math.abs(view.h - page.v * page.dpr) <= 2, `viewport is ${view.h}px, not ${page.v}px`);
+      const el = await shot({
+        mode: "element",
+        ref: refOf((await call("browser_find", { text: "Bottom link", tabId: tab })).text, /Bottom link/),
+      });
+      assert(el.h > 5 && el.h < 100, `element picture is ${el.w}x${el.h}`);
+      assert(await evalSw(`chrome.tabs.get(${frontId}).then((t) => t.active)`), "a screenshot brought the background tab forward");
+      for (const id of [tab, frontId]) await call("browser_tab_close", { tabId: id });
+      await call("browser_navigate", { url: `${base}/form.html`, snapshot: false });
+      return `whole page ${full.w}x${full.h}`;
+    });
+
+  if (!FIREFOX)
+    await test("deep mode: network mock, full-page screenshot, trusted click, PDF", async () => {
+      const denied = await call("browser_intercept", { action: "list" });
+      assert(denied.isError && /DEEP_MODE_REQUIRED/.test(denied.text), denied.text);
+      await evalSw("__helm.store.settings.autoDeep = true");
+      const add = await call("browser_intercept", {
+        action: "add",
+        rule: { url: "*/api/data.json", do: "mock", body: '{"msg":"mocked"}' },
+      });
+      assert(!add.isError, add.text);
+      await call("browser_history", { action: "reload", snapshot: false });
+      const w = await call("browser_wait_for", { text: "msg: mocked", timeoutMs: 5000 });
+      assert(!w.isError, w.text);
+      const tabs = await call("browser_tabs");
+      assert(/deep/.test(tabs.text), tabs.text);
+      const full = await call("browser_screenshot", { mode: "full" });
+      assert(!full.isError && Buffer.from(full.images[0].data, "base64").length > 1024, full.text);
+      const pdfPath = join(tmpdir(), `helm-e2e-${Date.now()}.pdf`);
+      const pdf = await call("browser_pdf", { path: pdfPath });
+      assert(!pdf.isError && existsSync(pdfPath) && readFileSync(pdfPath).subarray(0, 4).toString() === "%PDF", pdf.text);
+      rmSync(pdfPath, { force: true });
+      await call("browser_navigate", { url: `${base}/form.html`, snapshot: false });
+      const r = await call("browser_snapshot");
+      await call("browser_type", { ref: refOf(r.text, /textbox "Email"/), text: "trusted@example.com", snapshot: false });
+      await call("browser_type", { ref: refOf(r.text, /textbox "Password"/), text: "pw", snapshot: false });
+      const c = await call("browser_click", { ref: refOf(r.text, /button "Sign in"/) });
+      assert(/trusted/.test(c.text) && /Welcome, trusted@example\.com/.test(c.text), c.text);
+      const cdp = await call("browser_cdp", { method: "Runtime.evaluate", params: { expression: "1+1", returnByValue: true } });
+      assert(/"value": 2/.test(cdp.text), cdp.text);
+      await call("browser_intercept", { action: "clear" });
+      await call("browser_deep_mode", { enable: false });
+      await evalSw("__helm.store.settings.autoDeep = false");
+    });
 
   await test("tab management: label, pin, duplicate, move, group, focus, close, windows", async () => {
     const o = await call("browser_tab_open", { url: `${base}/nav-target.html`, snapshot: false });
@@ -606,7 +732,7 @@ async function main() {
     assert(t.pinned === true, `not pinned: ${JSON.stringify(t)}`);
     assert((await evalSw(`__helm.store.tabs.get(${id})?.label`)) === "research", "label not stored");
     r = await call("browser_tab_update", { tabId: id, pinned: false, duplicate: true });
-    const dup = Number(/(\d{3,})/.exec(r.text.split("uplicat")[1] ?? "")?.[1]);
+    const dup = Number(/tab (\d+)/.exec(r.text.split("uplicat")[1] ?? "")?.[1]);
     assert(!r.isError && dup > 0 && dup !== id, `no duplicate id: ${r.text}`);
     r = await call("browser_tab_move", { tabId: id, index: 0 });
     assert(!r.isError, r.text);
@@ -645,15 +771,17 @@ async function main() {
     const r = await call("browser_tab_open", { url: `${base}/dnd.html` });
     let h = await call("browser_hover", { ref: refOf(r.text, /button "Menu"/) });
     assert(!h.isError && /hovered/.test((await call("browser_read", { selector: "#hovered" })).text), h.text);
-    assert(/trusted:true/.test(h.text), "synthetic hover should explain the CSS :hover limit");
-    await evalSw("__helm.store.settings.autoDeep = true");
-    try {
-      h = await call("browser_hover", { ref: refOf(r.text, /button "Menu"/), trusted: true });
-      assert(/link "Settings item"/.test(h.text), `trusted hover did not open the CSS menu:\n${h.text}`);
-      await call("browser_deep_mode", { enable: false });
-    } finally {
-      await evalSw("__helm.store.settings.autoDeep = false");
-    }
+    assert(/cannot trigger CSS :hover/.test(h.text), "synthetic hover should explain the CSS :hover limit");
+    assert(/trusted:true/.test(h.text) === !FIREFOX, `wrong advice for this browser: ${h.text}`);
+    if (!FIREFOX) await evalSw("__helm.store.settings.autoDeep = true");
+    if (!FIREFOX)
+      try {
+        h = await call("browser_hover", { ref: refOf(r.text, /button "Menu"/), trusted: true });
+        assert(/link "Settings item"/.test(h.text), `trusted hover did not open the CSS menu:\n${h.text}`);
+        await call("browser_deep_mode", { enable: false });
+      } finally {
+        await evalSw("__helm.store.settings.autoDeep = false");
+      }
     const f = await call("browser_focus", { selector: "#name" });
     assert(!f.isError && /focused/.test((await call("browser_read", { selector: "#focused" })).text), f.text);
     const zone = await call("browser_find", { text: "Drop here" });
@@ -691,36 +819,662 @@ async function main() {
     assert(/helm-cache/.test(cache.text), cache.text);
   });
 
-  await test("deep mode: device emulation and network throttling", async () => {
-    await evalSw("__helm.store.settings.autoDeep = true");
-    const opened = await call("browser_tab_open", { url: `${base}/mobile.html`, snapshot: false, active: true });
-    const mobileTab = Number(/Opened tab (\d+)/.exec(opened.text)?.[1]);
-    assert(mobileTab > 0, opened.text);
+  if (!FIREFOX)
+    await test("deep mode: device emulation and network throttling", async () => {
+      await evalSw("__helm.store.settings.autoDeep = true");
+      const opened = await call("browser_tab_open", { url: `${base}/mobile.html`, snapshot: false, active: true });
+      const mobileTab = Number(/Opened tab (\d+)/.exec(opened.text)?.[1]);
+      assert(mobileTab > 0, opened.text);
+      try {
+        const e = await call("browser_emulate", { device: "iphone-15", colorScheme: "dark", tabId: mobileTab });
+        assert(!e.isError, e.text);
+        const v = await call("browser_eval", {
+          code: "({ w: innerWidth, dark: matchMedia('(prefers-color-scheme: dark)').matches, touch: navigator.maxTouchPoints > 0, ua: /iPhone/.test(navigator.userAgent) })",
+          tabId: mobileTab,
+        });
+        assert(/"w": 393/.test(v.text) && /"dark": true/.test(v.text) && /"touch": true/.test(v.text) && /"ua": true/.test(v.text), v.text);
+        await call("browser_emulate", { reset: true, tabId: mobileTab });
+        // the viewport is restored on the next layout, not synchronously with the CDP call
+        const v2 = await call("browser_wait_for", { fn: "innerWidth > 393", timeoutMs: 3000, tabId: mobileTab, snapshot: false });
+        assert(!v2.isError, `reset failed: ${v2.text}`);
+        const th = await call("browser_throttle", { preset: "offline", tabId: mobileTab });
+        assert(!th.isError, th.text);
+        const off = await call("browser_eval", { code: "fetch('/api/data.json').then(() => 'online', () => 'offline')", tabId: mobileTab });
+        assert(/offline/.test(off.text), off.text);
+        await call("browser_throttle", { preset: "none", tabId: mobileTab });
+        const on = await call("browser_eval", { code: "fetch('/api/data.json').then(() => 'online', () => 'offline')", tabId: mobileTab });
+        assert(/online/.test(on.text), on.text);
+      } finally {
+        await call("browser_deep_mode", { enable: false, tabId: mobileTab });
+        await evalSw("__helm.store.settings.autoDeep = false");
+        await call("browser_tab_close", { tabId: mobileTab });
+      }
+    });
+
+  // ───────── hard pages: what a real click may do and a synthetic one may not, slow and broken loads ─────────
+
+  /** Open a page in its own background tab, run `fn` with a caller bound to it, close it and what it opened. */
+  const onPage = async (path, fn, args = {}) => {
+    const r = await call("browser_tab_open", { url: path.startsWith("http") ? path : base + path, ...args });
+    const id = Number(/(?:Opened tab|Tab) (\d+)/.exec(r.text)?.[1]);
+    const opened = [];
+    const on = async (tool, a = {}) => {
+      const out = await call(tool, { tabId: id, ...a });
+      for (const m of out.text.matchAll(/Opened in a new tab: \[(\d+)\]/g)) opened.push(Number(m[1]));
+      return out;
+    };
     try {
-      const e = await call("browser_emulate", { device: "iphone-15", colorScheme: "dark", tabId: mobileTab });
-      assert(!e.isError, e.text);
-      const v = await call("browser_eval", {
-        code: "({ w: innerWidth, dark: matchMedia('(prefers-color-scheme: dark)').matches, touch: navigator.maxTouchPoints > 0, ua: /iPhone/.test(navigator.userAgent) })",
-        tabId: mobileTab,
-      });
-      assert(/"w": 393/.test(v.text) && /"dark": true/.test(v.text) && /"touch": true/.test(v.text) && /"ua": true/.test(v.text), v.text);
-      await call("browser_emulate", { reset: true, tabId: mobileTab });
-      // the viewport is restored on the next layout, not synchronously with the CDP call
-      const v2 = await call("browser_wait_for", { fn: "innerWidth > 393", timeoutMs: 3000, tabId: mobileTab, snapshot: false });
-      assert(!v2.isError, `reset failed: ${v2.text}`);
-      const th = await call("browser_throttle", { preset: "offline", tabId: mobileTab });
-      assert(!th.isError, th.text);
-      const off = await call("browser_eval", { code: "fetch('/api/data.json').then(() => 'online', () => 'offline')", tabId: mobileTab });
-      assert(/offline/.test(off.text), off.text);
-      await call("browser_throttle", { preset: "none", tabId: mobileTab });
-      const on = await call("browser_eval", { code: "fetch('/api/data.json').then(() => 'online', () => 'offline')", tabId: mobileTab });
-      assert(/online/.test(on.text), on.text);
+      return await fn(on, r, id);
     } finally {
-      await call("browser_deep_mode", { enable: false, tabId: mobileTab });
-      await evalSw("__helm.store.settings.autoDeep = false");
-      await call("browser_tab_close", { tabId: mobileTab });
+      for (const t of [id, ...opened]) await call("browser_tab_close", { tabId: t });
+    }
+  };
+  const okText = (r, re, what = "") => assert(!r.isError && re.test(r.text), `${what || re}: ${r.text.slice(0, 700)}`);
+  const newTabs = (r) => [...r.text.matchAll(/Opened in a new tab: \[(\d+)\]/g)].map((m) => Number(m[1]));
+  const evalText = async (on, code) => (await on("browser_eval", { code })).text;
+
+  await test("hard: fields with a fixed form take their value or say what they need", async () =>
+    onPage("/fields.html", async (on) => {
+      for (const [label, text] of [
+        ["Day", "2026-12-21"],
+        ["Hour", "09:30"],
+        ["Count", "-1.5"],
+        ["Tint", "#ff8800"],
+        ["Volume", "70"],
+      ]) {
+        // a human pace types letter by letter, which these fields cannot take
+        const r = await on("browser_type", { label, text, pace: "natural", snapshot: false });
+        okText(r, /^Typed /, label);
+        assert(!/Note:/.test(r.text), r.text);
+      }
+      const got = await evalText(on, "['day','hour','count','tint','volume'].map((i) => document.getElementById(i).value).join()");
+      assert(got.includes("2026-12-21,09:30,-1.5,#ff8800,70"), got);
+      const bad = await on("browser_type", { label: "Day", text: "21/12/2026" });
+      assert(bad.isError && /INVALID_ARGS/.test(bad.text) && /YYYY-MM-DD/.test(bad.text), bad.text);
+      assert((await evalText(on, "day.value")).includes("2026-12-21"), "a refused value emptied the field");
+      okText(await on("browser_type", { label: "Code", text: "a1b2", snapshot: false }), /now holds "12"/);
+    }));
+
+  await test("hard: pages see key codes, focus and beforeinput, also in a background tab", async () =>
+    onPage("/fields.html", async (on) => {
+      await on("browser_click", { label: "Code", snapshot: false });
+      await on("browser_press", { key: "Enter", snapshot: false });
+      okText(await on("browser_type", { label: "Editor", text: "new text", snapshot: false }), /^Typed /);
+      const seen = await evalText(on, "seen.join(' ')");
+      assert(/focus/.test(seen) && /Enter:13:13/.test(seen), seen);
+      assert(seen.split("before:insertText").length === 2, `beforeinput once: ${seen}`);
+      okText(await on("browser_type", { label: "Editor", text: "forbidden", clear: false, snapshot: false }), /^Typed /);
+      const text = await evalText(on, "editor.textContent");
+      assert(/new text/.test(text) && !/forbidden/.test(text), text);
+    }));
+
+  await test("hard: links and windows that open a new tab hand it to the agent", async () =>
+    onPage("/newtab.html", async (on, _r, id) => {
+      const active = await evalSw("chrome.tabs.query({ active: true, lastFocusedWindow: true }).then((t) => t[0].id)");
+      const r = await on("browser_click", { label: "Open the report" });
+      const [tab] = newTabs(r);
+      assert(tab && /nav-target/.test(r.text), r.text);
+      const page = await call("browser_snapshot", { tabId: tab });
+      okText(page, /You arrived/, "the new tab is usable");
+      // the tab acted on stays the current one, and the user's stays in front
+      assert((await call("browser_snapshot", { tabId: id })).text.includes("New tabs and copies"), "lost the page");
+      okText(await on("browser_click", { label: "Handled by the page" }), /^Clicked/);
+      okText(await on("browser_read"), /routed in place/);
+      assert(!newTabs(await on("browser_click", { label: "Handled by the page" })).length, "a link the page handles opened a tab");
+      assert(newTabs(await on("browser_click", { label: "Stops the event" })).length === 1, "stopPropagation");
+      assert(newTabs(await on("browser_click", { label: "Open a window" })).length === 1, "window.open");
+      const two = await on("browser_click", { label: "Open two windows" });
+      assert(newTabs(two).length === 1 && /1 more new tab/.test(two.text), two.text);
+      const form = await on("browser_type", { label: "Query", text: "a b", submit: true });
+      assert(newTabs(form).length === 1 && /q=a(\+|%20)b/.test(form.text), form.text);
+      const now = await evalSw("chrome.tabs.query({ active: true, lastFocusedWindow: true }).then((t) => t[0].id)");
+      if (FIREFOX) assert(now === active, "a new tab took the front");
+    }));
+
+  await test("hard: copy buttons work and the copied text is reported", async () =>
+    onPage("/newtab.html", async (on) => {
+      const r = await on("browser_click", { label: "Copy the code" });
+      okText(r, /copied 7 characters to the clipboard: "HELM-42"/);
+      okText(await call("browser_clipboard", { action: "read" }), /HELM-42/);
+      okText(await on("browser_click", { label: "Copy the old way" }), /copied 11 characters to the clipboard: "legacy text"/);
+      okText(await on("browser_read"), /copied/);
+    }));
+
+  await test("hard: a page gets no tab or clipboard without a click by the agent", async () =>
+    onPage("/newtab.html#greedy", async (on, r) => {
+      const count = () => evalSw("chrome.tabs.query({}).then((t) => t.length)");
+      const before = await count();
+      assert(!newTabs(r).length, r.text);
+      // the page forges the events Helm's own page hook sends
+      await on("browser_eval", {
+        code: `setTimeout(() => { document.dispatchEvent(new CustomEvent("__helm_open", { detail: "${base}/nav-target.html?forged" }));
+          document.dispatchEvent(new CustomEvent("__helm_copy", { detail: JSON.stringify({ id: "x", text: "forged" }) })); }, 700)`,
+      });
+      await sleep(1500);
+      await on("browser_snapshot");
+      assert((await count()) === before, "a page opened a tab on its own");
+      assert(!/forged/.test((await call("browser_clipboard", { action: "read" })).text), "a page wrote the clipboard on its own");
+    }));
+
+  await test("hard: controls inside srcdoc, sandboxed and blank frames", async () =>
+    onPage("/frames.html", async (on, r) => {
+      for (const [name, done] of [
+        ["In srcdoc", /Srcdoc done/],
+        ["In sandbox", /Sandbox done/],
+        ["In blank", /Blank done/],
+      ])
+        okText(await on("browser_click", { ref: refOf(r.text, new RegExp(`button "${name}"`)) }), done);
+    }));
+
+  await test("hard: a file that never comes does not hold up the page", async () =>
+    onPage("/stalled.html", async (on, r) => {
+      okText(r, /button "Press me"/);
+      // only a picture is missing: the page is handed over without waiting for it
+      assert(r.ms < 1500, `${Math.round(r.ms)} ms: ${r.text.slice(0, 200)}`);
+      const c = await on("browser_click", { label: "Press me" });
+      okText(c, /button "Pressed"/);
+      assert(!/navigated/i.test(c.text) && c.ms < 1500, `${Math.round(c.ms)} ms: ${c.text}`);
+      const w = await on("browser_wait_for", { text: "Pressed", timeoutMs: 2000, snapshot: false });
+      okText(w, /Condition met/);
+      okText(await on("browser_click", { label: "Leave" }), /You arrived/);
+      return `open ${Math.round(r.ms)} ms, click ${Math.round(c.ms)} ms`;
+    }));
+
+  await test("hard: a site that draws its next page late, in a background tab, is shown when it is there", async () =>
+    onPage("/late-view.html", async (on) => {
+      const c = await on("browser_click", { label: "Issues" });
+      okText(c, /button "New issue"/);
+      assert(!/Old content/.test(c.text) && c.ms < 1500, `${Math.round(c.ms)} ms: ${c.text}`);
+      return `${Math.round(c.ms)} ms`;
+    }));
+
+  await test("hard: pages that do not load say why", async () => {
+    const closed = await new Promise((resolve) => {
+      const s = http.createServer().listen(0, "127.0.0.1", () => {
+        const { port: p } = s.address();
+        s.close(() => resolve(p));
+      });
+    });
+    for (const [url, why] of [
+      [`http://127.0.0.1:${closed}/`, /refused/],
+      ["http://helm-e2e.invalid/", /no server has that name|offline/],
+      ["http://127.0.0.1:9/", /refuse that port/],
+    ])
+      await onPage(url, async (on, r) => {
+        assert(r.isError && /NAVIGATION_FAILED/.test(r.text) && why.test(r.text), `${url}: ${r.text}`);
+        const s = await on("browser_snapshot");
+        assert(s.isError && /did not load/.test(s.text), s.text);
+        // the tab recovers
+        okText(await on("browser_navigate", { url: `${base}/nav-target.html` }), /You arrived/);
+        const again = await on("browser_navigate", { url });
+        assert(again.isError && why.test(again.text), `navigate: ${again.text}`);
+      });
+    await onPage("/no-such-page.html", async (_on, r) => okText(r, /HTTP 404/));
+  });
+
+  await test("hard: an address that is a download opens no page and says so", async () => {
+    const tabs = () => evalSw("chrome.tabs.query({}).then((t) => t.length)");
+    const before = await tabs();
+    okText(await call("browser_tab_open", { url: `${base}/download.txt` }), /is a file, not a page[\s\S]*helm-e2e[^/]*\.txt · complete/);
+    await sleep(200);
+    assert((await tabs()) === before, "an empty tab was left behind");
+    await onPage("/nav-target.html", async (on) =>
+      okText(await on("browser_navigate", { url: `${base}/download.txt` }), /is a file, not a page[\s\S]*helm-e2e[\s\S]*still shows/),
+    );
+  });
+
+  const setting = (patch) => evalSw(`__helm.panelRequest({ cmd: "settings", patch: ${JSON.stringify(patch)} }).then(() => true)`);
+  const answerNext = async (decision) => {
+    for (let i = 0; i < 100; i++) {
+      const a = await evalSw(
+        "(() => { const [a] = __helm.store.approvals.values(); return a ? { id: a.id, kind: a.kind, reason: a.reason } : null; })()",
+      );
+      if (a) {
+        await evalSw(`__helm.decide(${JSON.stringify(a.id)}, ${JSON.stringify(decision)})`);
+        return a;
+      }
+      await sleep(30);
+    }
+    throw new Error("nothing was asked");
+  };
+
+  await test("files: an upload finds the field behind a button, one made on the spot, a label and a drop area", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "helm-up-"));
+    const png = join(dir, "photo.png");
+    const doc = join(dir, "notes.md");
+    writeFileSync(png, Buffer.alloc(1234, 7));
+    writeFileSync(doc, "# notes");
+    try {
+      await onPage("/files.html", async (on) => {
+        const shows = async (re) => {
+          const t = (await on("browser_eval", { code: "return out.textContent" })).text;
+          assert(re.test(t), `the page got: ${t}`);
+        };
+        okText(await on("browser_click", { label: "Add photo" }), /opens a file chooser for "image\/\*"[\s\S]*browser_upload/);
+        okText(await on("browser_upload", { label: "Add photo", paths: [png] }), /Attached photo\.png/);
+        await shows(/^"?photo: photo\.png 1234 image\/png/);
+        okText(await on("browser_upload", { label: "Add photo", paths: [doc] }), /asks for image\/\*; notes\.md may be refused/);
+        okText(await on("browser_upload", { label: "Attach document", paths: [png, doc] }), /Attached photo\.png, notes\.md/);
+        await shows(/made: photo\.png 1234 image\/png, notes\.md 7 text\/markdown/);
+        okText(await on("browser_upload", { label: "Choose with a pause", paths: [doc] }), /Attached notes\.md/);
+        await shows(/asks: notes\.md/);
+        okText(await on("browser_upload", { selector: "#cv", paths: [doc] }), /Attached notes\.md to file field "Résumé/);
+        await shows(/cv: notes\.md/);
+        okText(await on("browser_upload", { selector: "#zone", paths: [doc] }), /Dropped notes\.md/);
+        await shows(/zone: notes\.md/);
+        // a field in sight next to a drop area is another way to upload, not the one that was named
+        okText(await on("browser_upload", { selector: "#area", paths: [doc] }), /Dropped notes\.md/);
+        await shows(/area: notes\.md/);
+        for (const selector of ["#nothing", "#dead"]) {
+          const r = await on("browser_upload", { selector, paths: [doc] });
+          assert(r.isError && /Nothing was attached/.test(r.text), `${selector}: ${r.text}`);
+        }
+        await shows(/area: notes\.md/);
+        if (!FIREFOX) {
+          // a trusted click would open the browser's own window, and the page would wait for a user who is not there
+          await evalSw("__helm.store.settings.autoDeep = true");
+          await on("browser_deep_mode", { enable: true });
+          for (const label of ["Add photo", "Attach document"]) {
+            const t0 = Date.now();
+            okText(await on("browser_click", { label }), /\(trusted\)[\s\S]*opens a file chooser/);
+            assert(Date.now() - t0 < 3000, `a trusted click in a background tab took ${Date.now() - t0} ms`);
+          }
+          const h0 = Date.now();
+          okText(await on("browser_hover", { label: "Add photo", trusted: true }), /\(trusted\)/);
+          assert(Date.now() - h0 < 3000, `a trusted hover in a background tab took ${Date.now() - h0} ms`);
+          assert(
+            /true hidden/.test(
+              (
+                await on("browser_eval", {
+                  code: "return document.querySelector('#hidden').matches(':hover') + ' ' + document.visibilityState",
+                })
+              ).text,
+            ),
+            "the hover reached the page, and the tab is in the background again",
+          );
+          okText(await on("browser_upload", { label: "Attach document", paths: [doc] }), /Attached notes\.md/);
+          await on("browser_deep_mode", { enable: false });
+          await evalSw("__helm.store.settings.autoDeep = false");
+        }
+        // the form leaves as soon as it has its file
+        okText(await on("browser_upload", { label: "Send at once", paths: [doc] }), /Attached notes\.md[\s\S]*went=1/);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  await test("files: 20 MB go through in one piece", async () => {
+    const big = join(tmpdir(), `helm-big-${Date.now()}.bin`);
+    const data = Buffer.alloc(20 * 1024 * 1024);
+    for (let i = 0; i < data.length; i += 4096) data.writeUInt32LE(i, i);
+    writeFileSync(big, data);
+    try {
+      return await onPage("/files.html", async (on) => {
+        const r = await on("browser_upload", { selector: "#photo", paths: [big], snapshot: false });
+        okText(r, /Attached/);
+        const sum = await on("browser_eval", {
+          code: 'const h = await crypto.subtle.digest("SHA-256", await photo.files[0].arrayBuffer()); return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("")',
+        });
+        assert(sum.text.includes(createHash("sha256").update(data).digest("hex")), `the file arrived changed: ${sum.text}`);
+        return `${Math.round(r.ms)} ms`;
+      });
+    } finally {
+      rmSync(big, { force: true });
+    }
+  });
+
+  await test("files: a click that downloads says so, and wait returns the file however fast it was", async () =>
+    onPage("/files.html", async (on) => {
+      const c = await on("browser_click", { label: "Report" });
+      await sleep(600);
+      const w = await call("browser_download", { action: "wait", timeoutMs: 5000 });
+      okText(w, /complete: \[\d+\] .*helm-e2e[^/]*\.txt/);
+      const path = /\] (.+?) · complete/.exec(w.text)?.[1];
+      assert(path && readFileSync(path, "utf8").includes("hello from helm"), `no file at ${path}`);
+      await on("browser_click", { label: "Export" });
+      okText(await call("browser_download", { action: "wait", timeoutMs: 5000 }), /export[^/]*\.txt · complete/);
+      await on("browser_click", { label: "Slow file" });
+      const early = await call("browser_download", { action: "wait", timeoutMs: 400 });
+      assert(early.isError && /Not finished yet|No download started/.test(early.text), early.text);
+      okText(await call("browser_download", { action: "wait", timeoutMs: 8000 }), /slow[^/]*\.bin · complete · 195\.3 KB/);
+      okText(await call("browser_download", { action: "save", url: "/download.txt", filename: "named.txt" }), /named[^/]*\.txt · complete/);
+      okText(await call("browser_download", { action: "list" }), /\(yours\)/);
+      return /Download: /.test(c.text) ? "named in the click's own result" : "found by wait";
+    }));
+
+  await test("files: the user's rules for downloads and uploads", async () => {
+    const doc = join(tmpdir(), `helm-rule-${Date.now()}.txt`);
+    writeFileSync(doc, "x");
+    try {
+      await onPage("/files.html", async (on) => {
+        await setting({ uploads: "ask", downloads: "never", downloadFolder: "Helm" });
+        let [r, a] = await Promise.all([on("browser_upload", { selector: "#photo", paths: [doc] }), answerNext("deny")]);
+        assert(
+          r.isError && /DENIED/.test(r.text) && a.kind === "upload" && /helm-rule-\d+\.txt \(1 B\) to 127/.test(a.reason),
+          `${r.text} ${a.reason}`,
+        );
+        [r, a] = await Promise.all([on("browser_upload", { selector: "#photo", paths: [doc] }), answerNext("once")]);
+        okText(r, /Attached/);
+        r = await call("browser_download", { action: "save", url: "/download.txt" });
+        assert(r.isError && /DENIED/.test(r.text), r.text);
+        await on("browser_click", { label: "Report" });
+        r = await call("browser_download", { action: "wait", timeoutMs: 3000 });
+        assert(r.isError && /does not allow agent downloads/.test(r.text), r.text);
+        await setting({ downloads: "ask" });
+        await on("browser_click", { label: "Report" });
+        a = await answerNext("once");
+        assert(a.kind === "download" && /Save (helm-e2e|download)[^/]*\.txt/.test(a.reason), a.reason);
+        okText(await call("browser_download", { action: "wait", timeoutMs: 5000 }), /complete/);
+        await setting({ downloads: "allow" });
+        okText(
+          await call("browser_download", { action: "save", url: "/download.txt", filename: "f.txt" }),
+          /[\\/]Helm[\\/]f[^/]*\.txt · complete/,
+        );
+      });
+    } finally {
+      await setting({ uploads: "allow", downloads: "allow", downloadFolder: "" });
+      rmSync(doc, { force: true });
+    }
+  });
+
+  await test("risky clicks: nothing that pays or deletes gets past the question, in frames too", async () => {
+    const other = `http://127.0.0.1:${fx2.address().port}`;
+    const doc = join(tmpdir(), `helm-risky-${Date.now()}.txt`);
+    writeFileSync(doc, "x");
+    try {
+      await onPage(`/risky.html?other=${encodeURIComponent(other)}`, async (on) => {
+        const did = () => evalText(on, "out.textContent");
+        const point = JSON.parse(
+          await evalText(
+            on,
+            "(() => { const r = trash.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()",
+          ),
+        );
+        await setting({ confirmRisky: true });
+        for (const [tool, args, what] of [
+          ["browser_click", { label: "Delete draft" }, /Delete draft/],
+          ["browser_click", { selector: "#icon" }, /Delete draft/],
+          ["browser_click", point, /Delete draft/],
+          ["browser_click", { label: "Delete account" }, /Delete account/],
+          ["browser_press", { label: "Delete draft", key: "Enter" }, /Delete draft/],
+          ["browser_press", { label: "Card holder", key: "Enter" }, /Pay now/],
+          ["browser_type", { label: "Card holder", text: "Ada", submit: true }, /Pay now/],
+          ["browser_upload", { label: "Delete draft", paths: [doc] }, /Delete draft/],
+          ["browser_press", { label: "Delete draft", key: "Return" }, /Delete draft/],
+          ["browser_click", { label: "Supprimer le compte" }, /Supprimer/],
+          ["browser_eval", { code: "document.getElementById('trash').click()" }, /script that can click/],
+          ["browser_press", { label: "Delete draft", key: "Spacebar" }, /Delete draft/],
+          ["browser_press", { label: "Amount", key: "Enter" }, /Transfer/],
+          ["browser_click", { selector: "#arrow" }, /Transfer/],
+          ["browser_click", { selector: "#dot" }, /Transfer/],
+        ]) {
+          const [r, a] = await Promise.all([on(tool, args), answerNext("deny")]);
+          assert(r.isError && /did not allow/.test(r.text), `${tool} ${JSON.stringify(args)}: ${r.text}`);
+          assert(a.kind === "risky" && what.test(a.reason), a.reason);
+        }
+        assert(/nothing"?$/.test((await did()).trim()), `something was done: ${await did()}`);
+        // typing changes the button that sends the form: it is not sent as if it were the old one
+        const typed = await on("browser_type", { label: "Sum", text: "5", submit: true });
+        assert(/Not submitted/.test(typed.text), typed.text);
+        const [enter, pays] = await Promise.all([on("browser_press", { label: "Sum", key: "Enter" }), answerNext("deny")]);
+        assert(enter.isError && /Pay 5/.test(pays.reason), `${enter.text} ${pays.reason}`);
+        assert(/nothing"?$/.test((await did()).trim()), `something was done: ${await did()}`);
+        // a point on a frame cannot be looked into from outside, so it is asked about
+        const box = JSON.parse(
+          await evalText(on, "(() => { const r = frame.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 20 }; })()"),
+        );
+        const [blind, ask] = await Promise.all([on("browser_click", box), answerNext("deny")]);
+        assert(blind.isError && /inside a frame/.test(ask.reason), `${blind.text} ${ask.reason}`);
+        // a trusted click lands on what lies on top, and a trusted key on what has the focus by then
+        if (!FIREFOX) {
+          await evalSw("__helm.store.settings.autoDeep = true");
+          try {
+            for (const [tool, args, what] of [
+              ["browser_click", { label: "Next step", trusted: true }, /Delete all/],
+              // the pointer itself brings this one up
+              ["browser_click", { label: "Read more", trusted: true }, /Buy now/],
+              ["browser_press", { label: "Coupon", key: "Enter", trusted: true }, /Delete draft/],
+            ]) {
+              const [r, a] = await Promise.all([on(tool, args), answerNext("deny")]);
+              assert(r.isError && /did not allow/.test(r.text) && what.test(a.reason), `${r.text} ${a.reason}`);
+            }
+            assert(/nothing"?$/.test((await did()).trim()), `something was done: ${await did()}`);
+            const [sure, once] = await Promise.all([on("browser_click", { label: "Delete all", trusted: true }), answerNext("once")]);
+            okText(sure, /\(trusted\)/);
+            assert(/Delete all/.test(once.reason) && /cover/.test(await did()), `${once.reason} ${await did()}`);
+          } finally {
+            await on("browser_deep_mode", { enable: false });
+            await evalSw("__helm.store.settings.autoDeep = false");
+          }
+        }
+        // a yes does it, and what is not risky is not asked about
+        const [yes] = await Promise.all([on("browser_click", { label: "Delete account" }), answerNext("once")]);
+        okText(yes, /Clicked/);
+        okText(await on("browser_click", { label: "Refresh" }), /Clicked/);
+        assert(/gone[\s\S]*safe/.test(await did()), await did());
+        await setting({ confirmRisky: false, uploads: "ask" });
+        // the card names the site of the frame the file goes to
+        const [sent, card] = await Promise.all([on("browser_upload", { label: "Attach here", paths: [doc] }), answerNext("once")]);
+        okText(sent, /Attached/);
+        assert(card.reason.includes(new URL(other).host), card.reason);
+      });
+    } finally {
+      await setting({ confirmRisky: false, uploads: "allow" });
+      rmSync(doc, { force: true });
+    }
+  });
+
+  await test("files: a window opened on a file obeys the rule for downloads", async () => {
+    const tabs = () => evalSw("chrome.tabs.query({}).then((l) => l.map((t) => t.id))");
+    const before = await tabs();
+    await setting({ downloads: "never" });
+    try {
+      await evalSw("(__helm.store.downloads = [], 1)");
+      // a site no other action is running on, so only the window's own address can tie the file to the agent
+      await call("browser_window_open", { url: `${base.replace("127.0.0.1", "localhost")}/slow.bin` });
+      for (let i = 0; i < 40 && (await evalSw("__helm.store.downloads[0]?.state ?? ''")) !== "cancelled"; i++) await sleep(100);
+      assert((await evalSw("__helm.store.downloads[0]?.state ?? 'not noticed'")) === "cancelled", "the file got past the rule");
+    } finally {
+      await setting({ downloads: "allow" });
+      await evalSw("(__helm.store.downloads = [], 1)");
+      // only its own window: later tests work on tabs that are open already
+      for (const id of await tabs()) if (!before.includes(id)) await call("browser_tab_close", { tabId: id });
+    }
+  });
+
+  await test("files: from a frame, a page on the way or a converter, the user's rule still holds", async () => {
+    const doc = join(tmpdir(), `helm-convert-${Date.now()}.txt`);
+    writeFileSync(doc, "x");
+    // the folder itself: the browser's list also has files that were finished and then removed
+    const kept = () => readdirSync(browser.downloads).length;
+    try {
+      await setting({ downloads: "never" });
+      // left over from the tests before: with "never" the browser's own limit applies, one file per page
+      if (!FIREFOX) await evalSw("chrome.contentSettings.automaticDownloads.clear({}).then(() => true)");
+      for (const [tool, args] of [
+        ["browser_click", { label: "Save from the frame" }],
+        ["browser_upload", { label: "Convert a file", paths: [doc] }],
+        ["browser_click", { label: "Mirror" }],
+      ]) {
+        await onPage("/detours.html", async (on) => {
+          okText(await on("browser_find", { text: "inside the viewer" }), /In the frame[\s\S]*\[e\d+@\d+\]/);
+          const before = kept();
+          await evalSw("(__helm.store.downloads = [], 1)");
+          await on(tool, args);
+          const states = () => evalSw("__helm.store.downloads.map((d) => d.state)");
+          let list = await states();
+          // browsers slow a page's timers down while its tab is in the background
+          for (let i = 0; i < 60 && !list.includes("cancelled"); i++) {
+            await sleep(100);
+            list = await states();
+          }
+          await sleep(200);
+          // first whether anything was saved, then whether Helm saw the file and stopped it
+          const got = await evalSw("__helm.store.downloads.map((d) => d.name + ' from ' + d.from + ': ' + d.state).join(', ')");
+          assert(kept() === before, `${args.label}: a file got past the rule (${got})`);
+          assert(list.join() === "cancelled", `${args.label}: nothing was saved, but the list says ${got || "nothing"}`);
+        });
+      }
+    } finally {
+      await setting({ downloads: "allow" });
+      await evalSw("(__helm.store.downloads = [], 1)");
+      rmSync(doc, { force: true });
+    }
+  });
+
+  await test("tabs: the limit, pop-up windows and another agent's tabs", async () => {
+    const [a, b] = await Promise.all([mcpClient(port, "one"), mcpClient(port, "two")]);
+    const ids = [];
+    try {
+      await setting({ tabLimit: 2 });
+      const made = await Promise.all(
+        [1, 2, 3, 4].map((n) => a.call("browser_tab_open", { url: `${base}/nav-target.html?l${n}`, snapshot: false })),
+      );
+      for (const r of made) if (!r.isError) ids.push(Number(/Opened tab (\d+)/.exec(r.text)[1]));
+      assert(ids.length === 2, `${ids.length} tabs with a limit of 2`);
+      await setting({ tabLimit: 20 });
+      for (const [tool, args] of [
+        ["browser_tab_claim", { tabId: ids[0] }],
+        ["browser_tab_close", { tabId: ids[0] }],
+        ["browser_tab_close", { keep: [ids[0]] }],
+      ]) {
+        const r = await b.call(tool, args);
+        assert(r.isError && /another (session|agent)/.test(r.text), `${tool}: ${r.text}`);
+      }
+      const pop = await evalSw(
+        `chrome.windows.create({ url: ${JSON.stringify(`${base}/nav-target.html?pop`)}, type: "popup", focused: false }).then((w) => w.tabs[0].id)`,
+      );
+      ids.push(pop);
+      await setting({ claimTabs: "allow" });
+      okText(await b.call("browser_tab_claim", { tabId: pop }), /Granted/);
+      await evalSw(`(__helm.store.tabs.get(${pop}).owned = true, 1)`);
+      const next = Number(
+        /Opened tab (\d+)/.exec((await b.call("browser_tab_open", { url: `${base}/nav-target.html?next`, snapshot: false })).text)[1],
+      );
+      ids.push(next);
+      const type = await evalSw(`chrome.tabs.get(${next}).then((t) => chrome.windows.get(t.windowId)).then((w) => w.type)`);
+      assert(type === "normal", `the next tab opened in a ${type} window`);
+    } finally {
+      await setting({ tabLimit: 20, claimTabs: "ask" });
+      await evalSw(`Promise.all(${JSON.stringify(ids)}.map((id) => chrome.tabs.remove(id).catch(() => {}))).then(() => true)`);
+      await Promise.all([a.close(), b.close()]);
+    }
+  });
+
+  await test("tabs: grouped by agent, closed when done, the user's given back", async () => {
+    const mine = await evalSw(
+      `chrome.tabs.create({ url: ${JSON.stringify(`${base}/nav-target.html?mine`)}, active: false }).then((t) => t.id)`,
+    );
+    const all = () =>
+      evalSw("chrome.tabs.query({}).then((ts) => ts.map((t) => ({ id: t.id, group: t.groupId, window: t.windowId, url: t.url })))");
+    // its own session, so that "all" is only what this test opened
+    const agent = await mcpClient(port, "tidy");
+    const open = async (path) =>
+      Number(/Opened tab (\d+)/.exec((await agent.call("browser_tab_open", { url: base + path, snapshot: false })).text)?.[1]);
+    try {
+      const [x, y] = await Promise.all([open("/nav-target.html?1"), open("/nav-target.html?2")]);
+      await sleep(150);
+      let tabs = await all();
+      const of = (id) => tabs.find((t) => t.id === id);
+      const grouped = await evalSw("Boolean(chrome.tabGroups)");
+      if (grouped) {
+        assert(of(x).group > 0 && of(x).group === of(y).group, `not in one group: ${JSON.stringify(tabs)}`);
+        const title = await evalSw(`chrome.tabGroups.get(${of(x).group}).then((g) => g.title)`);
+        assert(title === "helm-tidy", `the group is called ${title}`);
+      }
+      await setting({ claimTabs: "allow" });
+      okText(await agent.call("browser_tab_claim", { tabId: mine }), /Granted/);
+      const r = await agent.call("browser_tab_close", { all: true, keep: [y] });
+      okText(r, /Closed tab \d+[\s\S]*Gave 1 tab back[\s\S]*Left open/);
+      tabs = await all();
+      assert(!of(x) && of(y) && of(mine), JSON.stringify(tabs));
+      assert(!grouped || of(y).group === -1, "the tab left for the user is still in the agent's group");
+      const gone = await agent.call("browser_snapshot", { tabId: x });
+      assert(gone.isError && /is gone[\s\S]*nav-target/.test(gone.text), gone.text);
+      const lost = await agent.call("browser_snapshot", { tabId: y });
+      assert(lost.isError && /NEED_GRANT/.test(lost.text), lost.text);
+      await evalSw(`__helm.panelRequest({ cmd: "reopenTab", id: __helm.store.closedTabs[0].id }).then(() => true)`);
+      await sleep(300);
+      tabs = await all();
+      const back = tabs.find((t) => t.url.endsWith("?1"));
+      assert(back, "the closed tab did not come back");
+      await evalSw(`chrome.tabs.remove(${JSON.stringify([y, mine, back.id])}).then(() => true)`);
+    } finally {
+      await setting({ claimTabs: "ask" });
+      await agent.close();
+    }
+  });
+
+  await test("tabs: a window of their own, behind the user's, tidied when unused", async () => {
+    const agent = await mcpClient(port, "window");
+    const open = async (path) =>
+      Number(/Opened tab (\d+)/.exec((await agent.call("browser_tab_open", { url: base + path, snapshot: false })).text)?.[1]);
+    const where = (id) => evalSw(`chrome.tabs.get(${id}).then((t) => t.windowId, () => null)`);
+    try {
+      const front = await evalSw("chrome.windows.getLastFocused().then((w) => w.id)");
+      await setting({ agentWindow: "own", tabIdleMin: 30 });
+      const [x, y] = await Promise.all([open("/nav-target.html?1"), open("/nav-target.html?2")]);
+      const [wx, wy] = [await where(x), await where(y)];
+      assert(wx === wy && wx !== front, `windows ${wx} ${wy}, the user's is ${front}`);
+      const now = await evalSw("chrome.windows.getLastFocused().then((w) => w.id)");
+      assert(now === front, `window ${now} is in front, not the user's ${front}`);
+      okText(await agent.call("browser_click", { tabId: x, selector: "a, button, h1" }), /Clicked/);
+      await evalSw(
+        `(() => { const m = __helm.store.tabs.get(${x}); m.lastUsed -= 31 * 60000; m.since = m.lastUsed; m.seen = 0; return __helm.tidyTabs().then(() => true); })()`,
+      );
+      assert((await where(x)) === null && (await where(y)) === wy, "the unused tab, and only that one, should be closed");
+      okText(await agent.call("browser_tab_close", { all: true }), /Closed tab/);
+      assert((await where(y)) === null, "still open");
+    } finally {
+      await setting({ agentWindow: "shared" });
+      await agent.close();
+    }
+  });
+
+  await test("hard: JSON files are read, PDF files say how to get at them", async () => {
+    await onPage("/api/data.json", async (on, r) => {
+      if (FIREFOX) okText(r, /"msg":\s*"real"/, "snapshot");
+      okText(await on("browser_read"), /"msg":\s*"real"/);
+    });
+    await onPage("/doc.pdf", async (on) => okText(await on("browser_read"), /PDF[\s\S]*browser_download/));
+  });
+
+  await test("hard: a list drawn on scroll works in a background tab", async () =>
+    onPage("/list.html", async (on) => {
+      await on("browser_scroll", { direction: "down", amount: 60000, snapshot: false });
+      okText(await on("browser_click", { label: "Row 3005", snapshot: false }), /^Clicked/);
+      okText(await on("browser_read"), /picked 3005/);
+    }));
+
+  await test("hard: 12,000 rows stay quick", async () =>
+    onPage("/big.html", async (on) => {
+      const snap = await on("browser_snapshot");
+      okText(snap, /more elements not shown/);
+      const find = await on("browser_find", { text: "Edit 11987" });
+      okText(find, /button "Edit 11987"/);
+      const click = await on("browser_click", { label: "Edit 11987", snapshot: false });
+      okText(click, /^Clicked/);
+      const ms = [snap, find, click].map((r) => Math.round(r.ms));
+      assert(Math.max(...ms) < 2500, `snapshot ${ms[0]}, find ${ms[1]}, click ${ms[2]} ms`);
+      return `snapshot ${ms[0]} ms, find ${ms[1]} ms, click ${ms[2]} ms`;
+    }));
+
+  if (FIREFOX)
+    await test("hard: eval on a page with a strict policy, once the user allowed it", async () =>
+      onPage("/csp.html", async (on) => {
+        const no = await on("browser_eval", { code: "document.title" });
+        assert(no.isError && /Scripts on strict pages/.test(no.text), no.text);
+        await browser.grant("userScripts");
+        okText(await on("browser_eval", { code: "document.title" }), /CSP page/);
+        okText(
+          await on("browser_eval", { code: "window.n = (window.n ?? 0) + 1; return { n: window.n, t: await Promise.resolve('later') }" }),
+          /later/,
+        );
+        const threw = await on("browser_eval", { code: "(() => { window.n++; throw new Error('unexpected missing token') })()" });
+        assert(threw.isError && /unexpected missing token/.test(threw.text), threw.text);
+        okText(await on("browser_eval", { code: "window.n" }), /\b2\b/, "code ran once per call");
+      }));
 
   await test("error: missing ref → ELEMENT_NOT_FOUND", async () => {
     const r = await call("browser_click", { ref: "e99999" });
@@ -952,6 +1706,52 @@ async function main() {
     }
   });
 
+  await test("watch: news a page loads itself again for is reported, and each agent has its own", async () => {
+    const peer = await mcpClient(port, "watcher");
+    try {
+      await onPage("/ticker.html", async (on) => {
+        await on("browser_watch", { action: "start", name: "status" });
+        const others = await peer.call("browser_watch", { action: "wait", timeoutSec: 1 });
+        assert(others.isError && /Nothing is being watched/.test(others.text), `another agent read it: ${others.text}`);
+        let seen = "";
+        for (let i = 0; i < 6 && !/Order 103/.test(seen); i++)
+          seen += (await call("browser_watch", { action: "wait", timeoutSec: 5 })).text;
+        assert(/\+ Order 103 arrived/.test(seen), `the reload's news is missing: ${seen}`);
+        const twice = [...seen.matchAll(/\+ (Order \d+) arrived/g)].map((m) => m[1]);
+        assert(new Set(twice).size === twice.length, `reported twice: ${twice}`);
+      });
+    } finally {
+      await call("browser_watch", { action: "stop" });
+      await peer.close();
+    }
+  });
+
+  await test("watch: a restarted agent finds what it left, one that runs next to it does not", async () => {
+    const open = [];
+    const agent = async () => {
+      const a = await mcpClient(port, "twin");
+      open.push(a);
+      return a;
+    };
+    try {
+      await onPage("/nav-target.html", async (_on, _r, tabId) => {
+        const first = await agent();
+        await evalSw(`(__helm.store.tabs.get(${tabId}).lease = undefined, 1)`);
+        okText(await first.call("browser_watch", { action: "start", tabId, name: "left" }), /Watching/);
+        // idle since before the second one came: it is still there all the same
+        const second = await agent();
+        let r = await second.call("browser_watch", { action: "stop" });
+        assert(/Nothing was being watched/.test(r.text), `it ended the other's watch: ${r.text}`);
+        await first.close();
+        r = await second.call("browser_watch", { action: "stop" });
+        assert(/Stopped 1 watch/.test(r.text), `the watch of the closed session is lost: ${r.text}`);
+      });
+    } finally {
+      await Promise.all(open.map((a) => a.close().catch(() => {})));
+      await evalSw("Promise.resolve(__helm.panelRequest({ cmd: 'watchStop' })).catch(() => 0).then(() => true)");
+    }
+  });
+
   await test("pictures never show password or card fields, and request bodies hide credentials", async () => {
     const o = await call("browser_tab_open", { url: `${base}/form.html`, active: true });
     const tab = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
@@ -996,6 +1796,225 @@ async function main() {
     } finally {
       await call("browser_network", { action: "stop", tabId: tab }).catch(() => {});
       await call("browser_tab_close", { tabId: tab });
+    }
+  });
+
+  // ── one page with everything a flow has to cope with (tests/fixtures/flows.html) ──
+  /** @param {(on: (t: string, a?: object) => Promise<any>, tab: number, log: () => Promise<string>) => Promise<void>} body */
+  const onFlowDesk = async (body) => {
+    const o = await call("browser_tab_open", { url: `${base}/flows.html` });
+    const tab = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+    const on = (t, a = {}) => call(t, { ...a, tabId: tab });
+    const log = async () => (await on("browser_eval", { code: "document.getElementById('log').textContent" })).text;
+    try {
+      await body(on, tab, log);
+    } finally {
+      await call("browser_tab_close", { tabId: tab });
+    }
+  };
+
+  await test("targets: a shared name is never guessed, near picks the row, and frames are searched", () =>
+    onFlowDesk(async (on, _tab, log) => {
+      const which = await on("browser_click", { label: "Delete" });
+      assert(which.isError && /3 elements answer to "Delete"/.test(which.text) && /Order 42 Grace/.test(which.text), which.text);
+      const r = await on("browser_click", { label: "Delete", near: "Grace" });
+      assert(!r.isError && /del42/.test(await log()), `${r.text}\n${await log()}`);
+      const f = await on("browser_click", { label: "Ask for help" });
+      assert(!f.isError && /frame/.test(await log()), `${f.text}\n${await log()}`);
+    }));
+
+  await test("waiting: until, any and change answer when it happens, and an error ends the wait", () =>
+    onFlowDesk(async (on) => {
+      const u = await on("browser_click", { label: "Prepare", until: "Late step" });
+      assert(/Then "Late step" came after [12]\.\d s/.test(u.text), u.text);
+      await on("browser_eval", { code: "setTimeout(() => hit('news'), 400); 1" });
+      const c = await on("browser_wait_for", { change: true, within: "#log", timeoutMs: 8000 });
+      assert(!c.isError && /\+ news/.test(c.text) && c.ms < 2500, `${c.ms} ms\n${c.text}`);
+      await on("browser_eval", { code: "setTimeout(() => hit('second'), 300); 1" });
+      const any = await on("browser_wait_for", { any: [{ text: "first" }, { text: "second" }], timeoutMs: 8000 });
+      assert(/2 of 2/.test(any.text) && any.ms < 2500, `${any.ms} ms\n${any.text}`);
+      await on("browser_eval", {
+        code: "setTimeout(() => document.querySelector('main').insertAdjacentHTML('afterbegin', '<div role=alert>Your card was declined</div>'), 300); 1",
+      });
+      const bad = await on("browser_wait_for", { text: "Payment accepted", timeoutMs: 8000 });
+      assert(bad.isError && /declined/.test(bad.text) && bad.ms < 2500, `${bad.ms} ms\n${bad.text}`);
+    }));
+
+  await test("fill: every kind of field in one call, and what went in is not in Activity", () =>
+    onFlowDesk(async (on) => {
+      const r = await on("browser_fill", {
+        fields: [
+          { label: "Search", value: "shoes" },
+          { label: "I agree", value: true },
+          { label: "Volume", value: 7 },
+          { label: "Note", value: "call back" },
+          { label: "Colors", value: ["Red", "Blue"] },
+          { label: "Password", value: "hunter2-fill" },
+        ],
+        submit: "Find",
+      });
+      assert(!r.isError && /submit:shoes/.test(r.text), r.text);
+      const seen = await evalSw("JSON.stringify(__helm.store.activity.slice(-9))");
+      assert(!seen.includes("hunter2-fill"), "the password is in Activity");
+      const now = await on("browser_eval", {
+        code: "[q.value, tos.checked, vol.value, note.textContent, [...colors.selectedOptions].map((o) => o.text), pw.value].join('|')",
+      });
+      assert(now.text.includes("shoes|true|7|call back|Red,Blue|hunter2-fill"), now.text);
+      const again = await on("browser_fill", {
+        fields: [
+          { label: "I agree", value: true },
+          { label: "Nope", value: "x" },
+        ],
+      });
+      assert(again.isError && /1\. ✓ checkbox "I agree" already on/.test(again.text) && /field 2 of 2/.test(again.text), again.text);
+    }));
+
+  await test("flows: the user's own steps are recorded as done, and run from the panel on their own tab", async () => {
+    const rpc = (r) => evalSw(`__helm.panelRequest(${JSON.stringify(r)}).then((x) => JSON.stringify(x))`).then(JSON.parse);
+    const url = `${base}/flows.html?mine`;
+    const tab = await evalSw(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: true }).then((t) => t.id)`);
+    /** @param {string} code @returns {Promise<any>} */
+    const page = (code) =>
+      evalSw(
+        `chrome.scripting.executeScript({ target: { tabId: ${tab} }, world: "MAIN", func: (c) => (0, eval)(c) ?? null, args: [${JSON.stringify(code)}] }).then((r) => r[0].result)`,
+      );
+    /** @type {string | undefined} */
+    let session;
+    try {
+      for (
+        let i = 0;
+        i < 50 &&
+        !(await page("typeof hit === 'function' && !!document.querySelector('iframe').contentDocument?.querySelector('button')").catch(
+          () => false,
+        ));
+        i++
+      )
+        await sleep(100);
+      if (!FIREFOX) {
+        const { targetInfos } = await browser.cdp.send("Target.getTargets");
+        const targetId = targetInfos.find((t) => t.url === url)?.targetId;
+        ({ sessionId: session } = await browser.cdp.send("Target.attachToTarget", { targetId, flatten: true }));
+      }
+      const at = async (x, y) => {
+        if (FIREFOX) await browser.input({ x, y });
+        else
+          for (const type of ["mousePressed", "mouseReleased"])
+            await browser.cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, session);
+        await sleep(100);
+      };
+      const click = async (el) =>
+        at(
+          ...(await page(
+            `(() => { const e = ${el}; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return [r.x + Math.min(r.width / 2, 60), r.y + r.height / 2]; })()`,
+          )),
+        );
+      const type = async (text) => {
+        if (FIREFOX) await browser.input({ text });
+        else await browser.cdp.send("Input.insertText", { text }, session);
+        await sleep(60);
+      };
+      const enter = async () => {
+        if (FIREFOX) await browser.input({ key: "Enter" });
+        else
+          for (const kind of ["keyDown", "keyUp"])
+            await browser.cdp.send(
+              "Input.dispatchKeyEvent",
+              { type: kind, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(kind === "keyDown" ? { text: "\r" } : {}) },
+              session,
+            );
+        await sleep(100);
+      };
+      await rpc({ cmd: "flowRecord", tabId: tab });
+      await click("document.getElementById('tos-label')");
+      await click("q");
+      await type("abc");
+      await enter();
+      await click("note");
+      await type("hello");
+      await click("host.shadowRoot.querySelector('button')");
+      await click("document.querySelectorAll('#rows button')[2]");
+      await click("icon");
+      const [x, y] = await page("(() => { const r = fr.getBoundingClientRect(); return [r.x + 40, r.y + 14]; })()");
+      await at(x, y);
+      await click("pw");
+      await type("hunter2-user");
+      const state = "[log.textContent, note.textContent, pw.value, tos.checked].join('|')";
+      const want = await page(state);
+      const f = await rpc({ cmd: "flowRecordStop", name: "mine" });
+      assert(want === "tos:true submit:abc shadow del43 icon frame|hello|hunter2-user|true", want);
+      assert(f.steps.length === 8, JSON.stringify(f.steps, null, 1));
+      assert(f.vars.join() === "password" && !JSON.stringify(f).includes("hunter2-user"), "the password was recorded");
+      await page("location.reload()").catch(() => {});
+      await sleep(700);
+      const text = await rpc({ cmd: "flowRun", name: "mine", tabId: tab, vars: { password: "hunter2-user" } });
+      assert(/Flow "mine" done: 8 steps/.test(text), text);
+      const got = await page(state);
+      assert(got === want, got);
+      const granted = await evalSw(`__helm.store.isGranted(${tab}, ${JSON.stringify(url)})`);
+      assert(!granted, "the tab stayed open to agents after the run");
+    } finally {
+      await rpc({ cmd: "flowDelete", name: "mine" }).catch(() => {});
+      await evalSw(`chrome.tabs.remove(${tab})`);
+    }
+  });
+
+  await test("flows: a list of values, a step that may be missing, and a tab a step opened", () =>
+    onFlowDesk(async (on, tab, log) => {
+      await on("browser_flow", { action: "record", name: "desk" });
+      await on("browser_click", { selector: "#tos" });
+      await on("browser_click", { label: "Shadow save" });
+      await on("browser_flow", { action: "stop" });
+      await on("browser_eval", { code: "tos.remove(); 1" });
+      const failed = await on("browser_flow", { action: "run", name: "desk" });
+      const run = /run:"(\w+)"/.exec(failed.text)?.[1];
+      assert(failed.isError && run, failed.text);
+      const skipped = await on("browser_flow", { action: "resume", run, skip: "always" });
+      assert(/done/.test(skipped.text), skipped.text);
+      const later = await on("browser_flow", { action: "run", name: "desk" });
+      assert(!later.isError && /not there, passed over/.test(later.text), later.text);
+
+      await on("browser_navigate", { url: `${base}/flows.html` });
+      await on("browser_flow", { action: "record", name: "tabs" });
+      const opened = await on("browser_click", { label: "Open in a new tab" });
+      const next = Number(/new tab: \[(\d+)\]/.exec(opened.text)?.[1]);
+      assert(next, opened.text);
+      await call("browser_click", { label: "Back", tabId: next });
+      await on("browser_click", { label: "Shadow save" });
+      const saved = await on("browser_flow", { action: "stop" });
+      assert(/3 steps/.test(saved.text), saved.text);
+      await call("browser_tab_close", { tabId: next });
+      await on("browser_navigate", { url: `${base}/flows.html` });
+      const again = await on("browser_flow", { action: "run", name: "tabs" });
+      assert(!again.isError && /done: 3 steps/.test(again.text), again.text);
+      assert(/shadow/.test(await log()), await log());
+      const tabs = (await call("browser_tabs")).text;
+      const extra = [...tabs.matchAll(/^\[(\d+)\].*nav-target/gm)].map((m) => Number(m[1]));
+      for (const id of extra) if (id !== tab) await call("browser_tab_close", { tabId: id });
+      for (const name of ["desk", "tabs"]) await call("browser_flow", { action: "delete", name });
+    }));
+
+  await test("site memory: go opens a remembered page, find searches it, and the panel can edit it", async () => {
+    const rpc = (r) => evalSw(`__helm.panelRequest(${JSON.stringify(r)}).then((x) => JSON.stringify(x))`).then(JSON.parse);
+    await call("browser_memory", { action: "forget", site: base });
+    const o = await call("browser_tab_open", { url: `${base}/form.html` });
+    const tab = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+    try {
+      await call("browser_click", { label: "Go elsewhere", tabId: tab });
+      await call("browser_navigate", { url: `${base}/flows.html`, tabId: tab });
+      const went = await call("browser_memory", { action: "go", to: "nav-target", tabId: tab });
+      assert(!went.isError && /You arrived/.test(went.text), went.text);
+      let found = { text: "" };
+      for (let i = 0; i < 20 && !/Search/.test(found.text); i++) {
+        await sleep(100);
+        found = await call("browser_memory", { action: "find", query: "search", tabId: tab });
+      }
+      assert(/\/flows\.html: form: .*"Search"/.test(found.text), found.text);
+      await rpc({ cmd: "memoryEdit", site: base, page: "/nav-target.html", addNote: "The end" });
+      const { map, here } = await rpc({ cmd: "memoryMap", tabId: tab });
+      assert(here === "/nav-target.html" && map.pages[here].notes[0] === "The end", JSON.stringify(map));
+    } finally {
+      await call("browser_tab_close", { tabId: tab });
+      await call("browser_memory", { action: "forget", site: base });
     }
   });
 
@@ -1186,6 +2205,7 @@ async function main() {
 
   await test("stop ends human-paced typing mid-way, in the page too", async () => {
     const r = await call("browser_tab_open", { url: `${base}/form.html` });
+    const typing = Number(/Opened tab (\d+)/.exec(r.text)?.[1]);
     const email = refOf(r.text, /textbox "Email"/);
     const text = "x".repeat(200);
     const p = call("browser_type", { ref: email, text, pace: "natural", snapshot: false });
@@ -1195,9 +2215,8 @@ async function main() {
     assert(w.isError && /PAUSED/.test(w.text), w.text);
     const read = async () =>
       Number(
-        await evalSw(`chrome.tabs.query({}).then(async (ts) => {
-      const t = ts.find((x) => (x.url || "").includes("/form.html"));
-      const [r] = await chrome.scripting.executeScript({ target: { tabId: t.id }, func: () => document.querySelector("input[type=email],input[name=email]")?.value.length ?? -1 });
+        await evalSw(`Promise.resolve().then(async () => {
+      const [r] = await chrome.scripting.executeScript({ target: { tabId: ${typing} }, func: () => document.querySelector("input[type=email],input[name=email]")?.value.length ?? -1 });
       return r.result;
     })`),
       );
@@ -1212,7 +2231,8 @@ async function main() {
 
   await test("claim: user tab needs a grant; deny → NEED_GRANT, allow → snapshot", async () => {
     const url = `${base}/form.html?user=1`;
-    await browser.cdp.send("Target.createTarget", { url });
+    if (FIREFOX) await evalSw(`chrome.tabs.create({ url: ${JSON.stringify(url)} }).then(() => true)`);
+    else await browser.cdp.send("Target.createTarget", { url });
     await sleep(800);
     const ids = await evalSw(`chrome.tabs.query({}).then(ts => ts.filter(t => (t.url||'').includes('user=1')).map(t => t.id))`);
     const tabId = ids[0];
@@ -1284,6 +2304,57 @@ async function main() {
     return `${n} entries`;
   });
 
+  // last: it reloads the extension
+  await test("an update's reload keeps the agent's tabs, its watches and the user's recording", async () => {
+    const o = await call("browser_tab_open", { url: `${base}/form.html` });
+    const tab = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+    await call("browser_watch", { action: "start", tabId: tab, name: "inbox" });
+    const rpc = (q) => evalSw(`__helm.panelRequest(${JSON.stringify(q)}).then((x) => JSON.stringify(x))`).then(JSON.parse);
+    const url = `${base}/flows.html?reload`;
+    const mine = await evalSw(`chrome.tabs.create({ url: ${JSON.stringify(url)}, active: true }).then((t) => t.id)`);
+    await sleep(800);
+    await rpc({ cmd: "flowRecord", tabId: mine });
+    assert(!(await evalSw("__helm.store.update.ready")), "the same build counts as a newer one");
+    const r = await call("browser_update", { action: "reload" });
+    assert(!r.isError, r.text);
+    browser.detach();
+    await sleep(1500);
+    await browser.reattach();
+    await evalSw(
+      `(async () => { await __helm.store.ready; __helm.store.settings.port = ${port}; __helm.store.conn.port = ${port}; __helm.reconnect(); return true })()`,
+    );
+    assert(await waitConnected(), "did not connect again");
+    const left = await evalSw("chrome.storage.local.get('carried').then((x) => Object.keys(x).length)");
+    assert(left === 0, "the carried state stayed on disk");
+    const list = await call("browser_watch", { action: "list" });
+    assert(/inbox/.test(list.text), `the watch is gone: ${list.text}`);
+    const wait = call("browser_watch", { action: "wait", timeoutSec: 10 });
+    await sleep(400);
+    await call("browser_eval", { tabId: tab, code: "document.body.append('Brand new line'); 1" });
+    const news = await wait;
+    assert(/Brand new line/.test(news.text), `the watch saw nothing: ${news.text}`);
+    const c = await call("browser_click", { tabId: tab, label: "Go elsewhere" });
+    assert(!c.isError && /nav-target/.test(c.text), c.text);
+    // the user's next real click still lands in the recording
+    const [x, y] = await evalSw(
+      `chrome.scripting.executeScript({ target: { tabId: ${mine} }, func: () => { const r = document.getElementById("icon").getBoundingClientRect(); return [r.x + 5, r.y + 5]; } }).then((r) => r[0].result)`,
+    );
+    if (FIREFOX) await browser.input({ x, y });
+    else {
+      const { targetInfos } = await browser.cdp.send("Target.getTargets");
+      const { sessionId } = await browser.cdp.send("Target.attachToTarget", {
+        targetId: targetInfos.find((t) => t.url === url)?.targetId,
+        flatten: true,
+      });
+      for (const type of ["mousePressed", "mouseReleased"])
+        await browser.cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 }, sessionId);
+    }
+    await sleep(400);
+    const f = await rpc({ cmd: "flowRecordStop", name: "over a reload" });
+    assert(f?.steps.length === 1, JSON.stringify(f));
+    return "tab, watch, recording and connection back";
+  });
+
   // ───────── done ─────────
   const version = String(
     await evalSw(
@@ -1295,7 +2366,8 @@ async function main() {
   fx.close();
   fx2.close();
   const failed = results.filter((r) => !r.ok);
-  if (!FILTER && !failed.length) {
+  // the README numbers are the Chromium ones; a Firefox run does not replace them
+  if (!FILTER && !FIREFOX && !failed.length) {
     writeFileSync(
       join(root, ".e2e/metrics.json"),
       `${JSON.stringify({ measured: new Date().toISOString().slice(0, 10), browser: version, node: process.version, checks: results.length, ...metrics }, null, 2)}\n`,

@@ -1,20 +1,28 @@
-import { FLOW_LIMITS, FLOW_TOOLS, formatError, HelmError, toErrorShape, truncate } from "@helm/shared";
+import { FLOW_LIMITS, FLOW_TOOLS, formatError, HelmError, pageKey, toErrorShape, truncate } from "@helm/shared";
 import type { Flow, FlowPauseView, FlowRecordingView, FlowStep } from "../../common/types.ts";
+import type { Target } from "../../content/dom.ts";
+import { sessionReady } from "../core/carry.ts";
 import { originOf, store } from "../core/store.ts";
+import { frameWith } from "./await.ts";
 
 /**
  * Flows: recorded steps that Helm replays by itself, so repeated work costs the agent one call
- * instead of one call per step. Steps are stored by label (refs do not survive a reload), typed
- * passwords become {{placeholders}}, and a flow can hand a step to whoever runs it: the agent, or
- * the user when it runs from the panel. Replayed steps run through the executor like any call, so
+ * instead of one call per step. Steps are stored by what the page calls things (refs do not survive a
+ * reload), with the row or card they are in when several are called the same, so a replay acts on the
+ * same thing or on nothing. Typed passwords become {{placeholders}}, and a flow can hand a step to
+ * whoever runs it: the agent, or the user when it runs from the panel. Replayed steps run through the executor like any call, so
  * each one is in Activity and Stop ends the run.
  */
 
 type ActStep = Extract<FlowStep, { tool: string }>;
-type Target = { role: string; name: string };
 const TOOLS = new Set<string>(FLOW_TOOLS);
 /** Arguments that describe one call, not the step: dropped when a step is saved. */
-const TRANSIENT = new Set(["tabId", "snapshot", "pace", "ref", "frameId"]);
+const TRANSIENT = new Set(["tabId", "snapshot", "pace", "ref", "frameId", "x", "y"]);
+/** Tools that change a page in a way a flow cannot repeat: a recording says so instead of leaving a silent gap. */
+const LOST = new Set(["browser_eval", "browser_drag", "browser_cdp", "browser_storage", "browser_cookies", "browser_inject"]);
+/** How long a replay looks for the next thing to act on, and for one that is not always there. */
+const STEP_WAIT_MS = 8_000;
+const OPTIONAL_WAIT_MS = 1_200;
 
 interface Recording {
   tabId: number;
@@ -26,12 +34,25 @@ interface Recording {
   start?: string;
   site: string;
   steps: FlowStep[];
+  /** the recorded tab, then the ones its steps opened */
+  tabs: number[];
+  lost: string[];
+}
+
+/** What is left of a run over a list of values. */
+interface Rest {
+  sets: Record<string, string>[];
+  done: number;
+  total: number;
 }
 
 interface PausedRun {
   run: string;
   flow: string;
+  /** the tab the run is in now */
   tabId: number;
+  tabs: number[];
+  rest?: Rest;
   next: number;
   vars: Record<string, string>;
   owner: string;
@@ -41,8 +62,12 @@ interface PausedRun {
 let flows: Flow[] = [];
 let recordings: Recording[] = [];
 let paused: PausedRun[] = [];
-/** The last steps each tab did, for "save the last N". */
-const recent = new Map<number, ActStep[]>();
+/** The last steps each tab did and the page each was done on, for "save the last N". */
+const recent = new Map<number, { step: ActStep; url: string }[]>();
+/** The tabs of the runs in progress; a tab a step opens joins its opener's run. */
+const running = new Map<string, number[]>();
+/** What the replayed step of a run turned out to be, for a corrected step that is to be kept. */
+const replayed = new Map<string, ActStep | null>();
 /** Activity ids of flow runs in progress: their steps are replays, not new steps to learn. */
 const replaying = new Set<string>();
 /** Tabs and sites already told about their flows, and sessions already offered to save one. */
@@ -55,10 +80,14 @@ export const flowsReady: Promise<void> = Promise.all([
   chrome.storage.local.get("flows").then((s) => {
     if (Array.isArray(s.flows)) flows = s.flows as Flow[];
   }),
-  chrome.storage.session.get(["flowRec", "flowPaused"]).then((s) => {
-    if (Array.isArray(s.flowRec)) recordings = s.flowRec as Recording[];
-    if (Array.isArray(s.flowPaused)) paused = s.flowPaused as PausedRun[];
-  }),
+  sessionReady
+    .then(() => chrome.storage.session.get(["flowRec", "flowPaused"]))
+    .then((s) => {
+      // a build from before tabs were followed kept neither list
+      if (Array.isArray(s.flowRec))
+        recordings = (s.flowRec as Recording[]).map((r) => ({ ...r, tabs: r.tabs ?? [r.tabId], lost: r.lost ?? [] }));
+      if (Array.isArray(s.flowPaused)) paused = (s.flowPaused as PausedRun[]).map((p) => ({ ...p, tabs: p.tabs ?? [p.tabId] }));
+    }),
 ])
   .then(() => publish())
   .catch(() => {});
@@ -70,8 +99,16 @@ const saveSession = () => chrome.storage.session.set({ flowRec: recordings, flow
 function publish(): void {
   const rec = recordings.find((r) => r.owner === "panel") ?? recordings[0];
   store.flowRecording = rec
-    ? ({ tabId: rec.tabId, by: rec.by, name: rec.name, says: rec.steps.map(sayOf) } satisfies FlowRecordingView)
+    ? ({
+        tabId: rec.tabId,
+        by: rec.by,
+        name: rec.name,
+        says: rec.steps.map(sayOf),
+        full: isFull(rec),
+        lost: rec.lost,
+      } satisfies FlowRecordingView)
     : null;
+  store.flowTabs = new Set([...recordings, ...paused].flatMap((r) => r.tabs));
   store.flowPaused = paused.map((p): FlowPauseView => {
     const f = find(p.flow);
     // a hand-off pause resumes after the hand-off, but the card is about the hand-off itself
@@ -92,7 +129,9 @@ function publish(): void {
   store.changed();
 }
 
-const sayOf = (s: FlowStep) => ("hand" in s ? `Hand-off: ${s.hand}` : s.say);
+const sayOf = (s: FlowStep) =>
+  "hand" in s ? `Hand-off: ${s.hand}` : `${s.say}${s.tab ? " (in the new tab)" : ""}${s.optional ? " (if it is there)" : ""}`;
+const isFull = (r: Recording) => r.steps.length >= FLOW_LIMITS.steps;
 const find = (name: string) => flows.find((f) => f.name.toLowerCase() === name.trim().toLowerCase());
 const need = (name: string | undefined): Flow => {
   const f = name ? find(name) : undefined;
@@ -118,12 +157,26 @@ export function toStep(tool: string, args: Record<string, unknown>, safeArgs: un
   if (!TOOLS.has(tool)) return null;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) if (!TRANSIENT.has(k) && v !== undefined) out[k] = v;
-  if (args.ref !== undefined) {
-    // a ref names an element of one snapshot only; the label the page gave it is what can be found again
-    if (!target?.name) return null;
-    out.label = target.name;
-  }
-  const label = typeof out.label === "string" ? out.label : target?.name;
+  // a box to scroll, or an assertion about an element, named by a ref: nothing to find it by later
+  if (
+    out.container !== undefined ||
+    JSON.stringify(out.assertions ?? "").includes('"ref"') ||
+    /^e\d+(@\d+)?$/.test(String(out.within ?? ""))
+  )
+    return null;
+  const place = target && target.role !== "key" ? target : undefined;
+  if (args.ref !== undefined || (args.x !== undefined && !out.label && !out.selector)) {
+    // a ref or a point names an element of one moment only; what the page calls it can be found again
+    const label = place?.label ?? place?.name;
+    if (label) out.label = label;
+    if (label && place?.near) out.near = place.near;
+    else if (place?.selector) {
+      delete out.label;
+      out.selector = place.selector;
+    }
+    if (!out.label && !out.selector) return null;
+  } else if (out.label && !out.near && place?.near) out.near = place.near;
+  const label = typeof out.label === "string" ? out.label : place?.name || undefined;
   if (tool === "browser_type") {
     const hidden = (safeArgs as { text?: unknown } | undefined)?.text === "•••";
     if (hidden) out.text = `{{${slug(label || "password")}}}`;
@@ -147,24 +200,31 @@ function chosen(v: unknown): string {
 }
 
 function describeStep(tool: string, a: Record<string, unknown>, label?: string): string {
-  const what = label ? `"${truncate(label, 40)}"` : typeof a.selector === "string" ? truncate(a.selector, 40) : "";
+  const near = typeof a.near === "string" ? ` near "${truncate(a.near, 30)}"` : "";
+  const what = label ? `"${truncate(label, 40)}"${near}` : typeof a.selector === "string" ? truncate(a.selector, 40) : "";
   switch (tool) {
     case "browser_navigate":
       return `Go to ${truncate(String(a.url ?? ""), 60)}`;
     case "browser_click":
       return `Click ${what}`;
     case "browser_type":
-      return typeof a.secret === "string" ? `Type the secret "${a.secret}" into ${what}` : `Type ${quoteText(a.text)} into ${what}`;
+      return typeof a.secret === "string"
+        ? `Type the secret "${a.secret}" into ${what}`
+        : `Type ${quoteText(a.text)} into ${what}${a.submit ? " and press Enter" : ""}`;
     case "browser_select":
       return `Choose ${chosen(a.values ?? a.value)} in ${what}`;
     case "browser_press":
-      return `Press ${String(a.keys ?? a.key ?? "")}`;
+      return `Press ${String(a.key ?? "")}${what ? ` in ${what}` : ""}`;
     case "browser_scroll":
-      return `Scroll ${String(a.to ?? a.direction ?? "")}`.trim();
+      return `Scroll ${a.to || a.direction || !what ? String(a.to ?? a.direction ?? "down") : `to ${what}`}`;
+    case "browser_focus":
+      return `Focus ${what}`;
+    case "browser_history":
+      return a.action === "reload" ? "Reload the page" : `Go ${String(a.action ?? "back")}`;
     case "browser_hover":
       return `Hover ${what}`;
     case "browser_wait_for":
-      return `Wait for ${truncate(String(a.text ?? a.selector ?? a.url ?? "the page"), 40)}`;
+      return `Wait for ${truncate(String(a.text ?? a.label ?? a.selector ?? a.url ?? (a.textGone ? `"${a.textGone}" to go` : "the page")), 40)}`;
     case "browser_expect":
       return "Check the page";
     default:
@@ -180,28 +240,33 @@ const quoteText = (t: unknown) => {
 /**
  * Called by the executor after every successful call. Keeps the tab's recent steps, adds the step
  * to a recording in progress, and returns a one-time tip when the agent keeps doing steps that a
- * flow could replay.
+ * flow could replay. `from` is the page the step was done on, `url` the one it ended on.
  */
 export function observe(
   tool: string,
   args: Record<string, unknown>,
   safeArgs: unknown,
-  c: { tabId: number; url?: string; owner: string; parent?: string; target?: Target },
+  c: { tabId: number; url?: string; from?: string; owner: string; parent?: string; target?: Target },
 ): string {
-  if (c.tabId < 0 || (c.parent && replaying.has(c.parent))) return "";
-  const step = toStep(tool, args, safeArgs, c.target);
-  if (!step) return "";
-  const list = recent.get(c.tabId) ?? [];
-  list.push(step);
-  if (list.length > FLOW_LIMITS.recent) list.shift();
-  recent.set(c.tabId, list);
-  const rec = recordings.find((r) => r.tabId === c.tabId && (r.owner === c.owner || r.by === "you"));
-  if (rec && rec.by === "agent") {
-    if (rec.steps.length < FLOW_LIMITS.steps) rec.steps.push(step);
-    void saveSession();
-    publish();
+  if (c.tabId < 0) return "";
+  const step = asHandOff(tool, args, c.target) ?? toStep(tool, args, safeArgs, c.target);
+  if (c.parent && replaying.has(c.parent)) {
+    replayed.set(c.parent, step && "tool" in step ? step : null);
     return "";
   }
+  const rec = recordings.find((r) => r.tabs.includes(c.tabId) && r.owner === c.owner && r.by === "agent");
+  if (rec) {
+    if (step && !isFull(rec)) rec.steps.push("tool" in step ? inTab(step, rec.tabs.indexOf(c.tabId)) : step);
+    else if (!step && (LOST.has(tool) || TOOLS.has(tool))) rec.lost.push(tool);
+    else if (!step) return "";
+    void saveSession();
+    publish();
+  }
+  if (!step || !("tool" in step)) return "";
+  const list = recent.get(c.tabId) ?? [];
+  list.push({ step, url: c.from ?? c.url ?? "" });
+  if (list.length > FLOW_LIMITS.recent) list.shift();
+  recent.set(c.tabId, list);
   if (rec || c.parent) return "";
   const site = originOf(c.url);
   if (!site) return "";
@@ -211,6 +276,28 @@ export function observe(
   if (n < TIP_AFTER || hinted.has(`tip|${key}`)) return "";
   hinted.add(`tip|${key}`);
   return `Tip: if this is work you will repeat, browser_flow {action:"save", name:"<a name>", last:${Math.min(n, FLOW_LIMITS.recent)}} keeps these steps as a flow that replays without you.`;
+}
+
+const inTab = (s: ActStep, i: number): ActStep => (i > 0 ? { ...s, tab: i } : s);
+
+/** Files come from outside the browser, so a replay asks for them instead of repeating the upload. */
+function asHandOff(tool: string, args: Record<string, unknown>, target?: Target): { hand: string } | null {
+  if (tool !== "browser_upload") return null;
+  const names = ((args.files as { name?: string }[] | undefined) ?? []).map((f) => f.name).filter(Boolean);
+  const where = target?.label ?? target?.name ?? args.label ?? args.selector ?? "the upload field";
+  return { hand: `Attach ${names.length ? truncate(names.join(", "), 120) : "the file"} to "${truncate(String(where), 60)}"` };
+}
+
+/** A tab opened by a recorded or running tab: the steps in it belong to the same flow. */
+export function onTabOpened(tabId: number, opener: number | undefined): void {
+  if (opener === undefined) return;
+  const rec = recordings.find((r) => r.tabs.includes(opener));
+  if (rec && !rec.tabs.includes(tabId)) {
+    rec.tabs.push(tabId);
+    void saveSession();
+    publish();
+  }
+  for (const tabs of running.values()) if (tabs.includes(opener) && !tabs.includes(tabId)) tabs.push(tabId);
 }
 
 /** The first result on a site with saved flows names them, once per tab. */
@@ -226,44 +313,65 @@ export function flowHint(tabId: number, url: string | undefined): string {
   return `Saved flows for this site, replayed without spending tokens: ${names.join(", ")}. Run one with browser_flow {action:"run", name}.`;
 }
 
+/** What the page reports of the user's own clicks and typing (content/record.ts). */
+export interface UserStep extends Partial<Target> {
+  kind: string;
+  value?: string;
+  values?: string[];
+  sensitive?: boolean;
+  key?: string;
+}
+
 /** The user's own clicks and typing while they record from the panel. */
-export function onUserStep(
-  tabId: number,
-  s: { kind: string; role?: string; name?: string; value?: string; sensitive?: boolean; key?: string },
-): void {
-  const rec = recordings.find((r) => r.tabId === tabId && r.by === "you");
-  if (!rec || rec.steps.length >= FLOW_LIMITS.steps || (!s.name && s.kind !== "press")) return;
-  const label = (s.name ?? "").slice(0, 120);
-  let step: ActStep | null = null;
-  if (s.kind === "click") step = { tool: "browser_click", args: { label }, say: `Click "${truncate(label, 40)}"` };
+export function onUserStep(tabId: number, s: UserStep): void {
+  const rec = recordings.find((r) => r.tabs.includes(tabId) && r.by === "you");
+  if (!rec) return;
+  const target: Target = { role: s.role ?? "", name: s.name ?? "", label: s.label, near: s.near, selector: s.selector };
+  const act = (tool: string, args: Record<string, unknown>, safe?: unknown) => toStep(tool, { ref: "e0", ...args }, safe, target);
+  const last = rec.steps.at(-1);
+  const same = (step: ActStep) =>
+    last &&
+    "tool" in last &&
+    last.tool === step.tool &&
+    (last.tab ?? 0) === Math.max(0, rec.tabs.indexOf(tabId)) &&
+    (["label", "near", "selector"] as const).every((k) => last.args[k] === step.args[k]);
+  let step: FlowStep | null = null;
+  if (s.kind === "click") step = act("browser_click", {});
+  else if (s.kind === "file") step = { hand: `Attach the file to "${truncate(target.label ?? target.name ?? "the upload field", 60)}"` };
   else if (s.kind === "type") {
-    const text = s.sensitive ? `{{${slug(label || "password")}}}` : (s.value ?? "").slice(0, 2000);
+    step = act("browser_type", { text: s.sensitive ? "" : (s.value ?? "").slice(0, 2000) }, s.sensitive ? { text: "•••" } : undefined);
     // typing into the same field again replaces the earlier step: the field ends with the last value
-    const last = rec.steps.at(-1);
-    if (last && "tool" in last && last.tool === "browser_type" && last.args.label === label) rec.steps.pop();
-    step = { tool: "browser_type", args: { label, text }, say: describeStep("browser_type", { text }, label) };
-  } else if (s.kind === "select")
-    step = {
-      tool: "browser_select",
-      args: { label, values: [s.value ?? ""] },
-      say: `Choose "${truncate(s.value ?? "", 30)}" in "${truncate(label, 40)}"`,
-    };
-  else if (s.kind === "press" && s.key) step = { tool: "browser_press", args: { keys: s.key }, say: `Press ${s.key}` };
+    if (step && same(step as ActStep)) rec.steps.pop();
+  } else if (s.kind === "select") step = act("browser_select", { values: s.values ?? [s.value ?? ""] });
+  else if (s.kind === "press" && s.key) {
+    // Enter after typing into a field belongs to the typing: it goes to that field, whatever has the focus then
+    if (s.key === "Enter" && last && "tool" in last && last.tool === "browser_type" && !last.args.submit) {
+      const typed = act("browser_type", {});
+      if (typed && same(typed)) {
+        rec.steps.pop();
+        const args = { ...last.args, submit: true };
+        step = { ...last, args, say: `${last.say} and press Enter` };
+      }
+    }
+    step ??= target.name || target.selector ? act("browser_press", { key: s.key }) : null;
+    step ??= { tool: "browser_press", args: { key: s.key }, say: `Press ${s.key}` };
+  }
   if (!step) return;
-  rec.steps.push(step);
+  if (!isFull(rec)) rec.steps.push("tool" in step ? inTab(step, rec.tabs.indexOf(tabId)) : step);
   void saveSession();
   publish();
 }
 
-/** The user typed an address or reloaded in a tab being recorded. */
+/** The user typed an address, or went back or forward, in a tab being recorded. */
 export function onUserNavigate(tabId: number, url: string): void {
-  const rec = recordings.find((r) => r.tabId === tabId && r.by === "you");
-  if (!rec || !/^https?:/.test(url)) return;
+  const rec = recordings.find((r) => r.tabs.includes(tabId) && r.by === "you");
+  const site = originOf(url);
+  if (!rec || !site) return;
   if (!rec.steps.length) {
     rec.start = url;
-    return;
-  }
-  rec.steps.push({ tool: "browser_navigate", args: { url }, say: `Go to ${truncate(url, 60)}` });
+    rec.site = site;
+  } else if (!isFull(rec))
+    rec.steps.push(inTab({ tool: "browser_navigate", args: { url }, say: `Go to ${truncate(url, 60)}` }, rec.tabs.indexOf(tabId)));
   void saveSession();
   publish();
 }
@@ -281,8 +389,15 @@ export async function startRecording(
   const tab = await chrome.tabs.get(tabId);
   const site = originOf(tab.url);
   if (!site) throw new HelmError("UNSUPPORTED", "Only http(s) pages can be recorded.");
-  recordings = recordings.filter((r) => r.tabId !== tabId && r.owner !== owner);
-  recordings.push({ tabId, by, owner, name, description, start: tab.url, site, steps: [] });
+  const other = recordings.find((r) => r.tabs.includes(tabId) && r.owner !== owner);
+  if (other)
+    throw new HelmError(
+      "TAB_BUSY",
+      other.by === "you" ? "The user is recording a flow on this tab." : "An agent is recording a flow on this tab.",
+      "Wait until that recording is saved, or use another tab.",
+    );
+  recordings = recordings.filter((r) => r.owner !== owner);
+  recordings.push({ tabId, tabs: [tabId], by, owner, name, description, start: tab.url, site, steps: [], lost: [] });
   await saveSession();
   publish();
   return site;
@@ -293,19 +408,47 @@ export function addHandStep(owner: string, say: string): void {
   if (!rec) throw new HelmError("INVALID_ARGS", "Nothing is being recorded.");
   const hand = say.trim().slice(0, FLOW_LIMITS.handChars);
   if (!hand) throw new HelmError("INVALID_ARGS", "Say what the hand-off step is.");
+  if (isFull(rec)) throw new HelmError("INVALID_ARGS", `A flow has at most ${FLOW_LIMITS.steps} steps.`);
   rec.steps.push({ hand });
   void saveSession();
   publish();
 }
 
-export async function stopRecording(owner: string, name?: string, description?: string): Promise<Flow | null> {
+/** Take back the last step of a recording. */
+export function undoStep(owner: string): void {
+  recordings.find((r) => r.owner === owner)?.steps.pop();
+  void saveSession();
+  publish();
+}
+
+/** Whose recording the panel shows. */
+export function shownRecording(): string | undefined {
+  return (recordings.find((r) => r.owner === "panel") ?? recordings[0])?.owner;
+}
+
+/** What a recording could not keep, for the agent that made it. */
+export function lostSteps(owner: string): string {
   const rec = recordings.find((r) => r.owner === owner);
+  const notes = rec?.lost.length
+    ? [
+        `Not in the flow, because it cannot be replayed: ${[...new Set(rec.lost)].join(", ")}. Add a hand-off step for it (save with hand), or do it another way.`,
+      ]
+    : [];
+  if (rec && isFull(rec)) notes.push(`A flow has at most ${FLOW_LIMITS.steps} steps: the ones after that were not kept.`);
+  return notes.map((n) => `\n${n}`).join("");
+}
+
+export async function stopRecording(owner: string, name?: string, description?: string, keep = true): Promise<Flow | null> {
+  const rec = recordings.find((r) => r.owner === owner);
+  if (rec?.steps.length && keep) roomFor(name ?? rec.name);
   recordings = recordings.filter((r) => r !== rec);
   await saveSession();
   publish();
-  if (!rec?.steps.length) return null;
+  if (!rec?.steps.length || !keep) return null;
+  let n = flows.length + 1;
+  while (find(`Flow ${n}`)) n++;
   return save({
-    name: name ?? rec.name ?? `Flow ${flows.length + 1}`,
+    name: name ?? rec.name ?? `Flow ${n}`,
     description: description ?? rec.description,
     site: rec.site,
     start: rec.start,
@@ -314,8 +457,19 @@ export async function stopRecording(owner: string, name?: string, description?: 
   });
 }
 
+/** Is the user recording on this tab? Then its pages report what they do. */
 export function isRecording(tabId: number): boolean {
-  return recordings.some((r) => r.tabId === tabId);
+  return recordings.some((r) => r.by === "you" && r.tabs.includes(tabId));
+}
+
+/** Tabs whose user is recording their own steps, also right after a restart. */
+export async function recordingTabs(): Promise<number[]> {
+  await flowsReady;
+  return [...new Set(recordings.filter((r) => r.by === "you").flatMap((r) => r.tabs))];
+}
+
+export function recordedTabs(owner: string): number[] {
+  return recordings.find((r) => r.owner === owner)?.tabs ?? [];
 }
 
 /** Save the last N steps a tab did, with hand-off steps inserted where the agent says. */
@@ -327,9 +481,12 @@ export async function saveLast(
   hands: { after: number; say: string }[] = [],
   description?: string,
 ): Promise<Flow> {
-  const site = originOf(url);
+  const done = (recent.get(tabId) ?? []).slice(-last);
+  const start = done[0]?.url || url;
+  const site = originOf(done[0]?.step.tool === "browser_navigate" ? String(done[0].step.args.url) : start) ?? originOf(url);
   if (!site) throw new HelmError("UNSUPPORTED", "Flows are saved for http(s) sites.");
-  const steps: FlowStep[] = (recent.get(tabId) ?? []).slice(-last);
+  roomFor(name);
+  const steps: FlowStep[] = done.map((d) => d.step);
   if (!steps.length)
     throw new HelmError(
       "INVALID_ARGS",
@@ -337,7 +494,16 @@ export async function saveLast(
       "Do the steps first, or record them with browser_flow record.",
     );
   for (const h of [...hands].sort((a, b) => b.after - a.after)) steps.splice(Math.min(h.after, steps.length), 0, { hand: h.say });
-  return save({ name, description, site, steps, by: "agent" });
+  return save({ name, description, site, start: originOf(start) ? start : undefined, steps, by: "agent" });
+}
+
+function roomFor(name: string | undefined): void {
+  if (flows.length < FLOW_LIMITS.flows || (name && find(name))) return;
+  throw new HelmError(
+    "INVALID_ARGS",
+    `There are ${flows.length} saved flows, the most Helm keeps.`,
+    "Delete one first: browser_flow delete.",
+  );
 }
 
 async function save(f: Pick<Flow, "name" | "site" | "steps" | "by"> & { start?: string; description?: string }): Promise<Flow> {
@@ -361,7 +527,8 @@ async function save(f: Pick<Flow, "name" | "site" | "steps" | "by"> & { start?: 
     fails: old?.fails ?? 0,
   };
   flows = [flow, ...flows.filter((x) => x !== old)];
-  if (flows.length > FLOW_LIMITS.flows) flows.length = FLOW_LIMITS.flows;
+  // a run that paused in the old steps cannot go on in the new ones
+  dropRuns(name);
   await saveFlows();
   store.changed();
   return flow;
@@ -379,9 +546,41 @@ export async function deleteFlow(name: string): Promise<boolean> {
   const f = find(name);
   if (!f) return false;
   flows = flows.filter((x) => x !== f);
+  dropRuns(f.name);
   await saveFlows();
   store.changed();
   return true;
+}
+
+function dropRuns(flow: string): void {
+  const left = paused.filter((p) => p.flow.toLowerCase() !== flow.toLowerCase());
+  if (left.length === paused.length) return;
+  paused = left;
+  void saveSession();
+  publish();
+}
+
+/** The user's corrections from the panel: a new name or description, a step taken out or made optional. */
+export async function editFlow(
+  name: string,
+  e: { rename?: string; description?: string; removeStep?: number; optional?: number },
+): Promise<void> {
+  await flowsReady;
+  const f = need(name);
+  const to = e.rename?.trim().slice(0, FLOW_LIMITS.nameChars);
+  if (to && find(to) && find(to) !== f) throw new HelmError("INVALID_ARGS", `There already is a flow named "${to}".`);
+  if (e.removeStep !== undefined && f.steps.length < 2)
+    throw new HelmError("INVALID_ARGS", "This is the flow's only step.", "Delete the flow instead.");
+  if (e.removeStep !== undefined || e.optional !== undefined || to) dropRuns(f.name);
+  if (to) f.name = to;
+  if (e.description !== undefined) f.description = e.description.trim().slice(0, 200) || undefined;
+  if (e.removeStep !== undefined) f.steps.splice(e.removeStep, 1);
+  const s = e.optional === undefined ? undefined : f.steps[e.optional];
+  if (s && "tool" in s) s.optional = s.optional ? undefined : true;
+  f.vars = varsOf(f.steps);
+  f.updated = Date.now();
+  await saveFlows();
+  store.changed();
 }
 
 export function showFlow(name: string): string {
@@ -418,13 +617,24 @@ function fill(v: unknown, vars: Record<string, string>, missing: Set<string>): u
   return v;
 }
 
-/** Replay a flow from step `from`. Returns a short report; pauses (and says how to go on) at hand-offs and failures. */
+interface RunState {
+  /** the step to begin with */
+  from?: number;
+  run?: string;
+  tabs?: number[];
+  rest?: Rest;
+  /** run this instead of step `from`, and keep it in the flow once it worked */
+  replace?: { tool: string; args: Record<string, unknown> };
+  /** go to the flow's first page even when the tab is on it already */
+  fresh?: boolean;
+}
+
+/** Replay a flow. Returns a short report; pauses (and says how to go on) at hand-offs and failures. */
 export async function runFlow(
   name: string,
   c: RunCtx,
   vars: Record<string, string> = {},
-  from = 0,
-  runId?: string,
+  st: RunState = {},
 ): Promise<{ text: string; done: boolean }> {
   await flowsReady;
   const f = need(name);
@@ -435,42 +645,75 @@ export async function runFlow(
       `Flow "${f.name}" needs values for ${[...missing].map((m) => `{{${m}}}`).join(", ")}.`,
       "Pass them in vars. For a password, ask the user to save it as a secret and change that step to type the secret.",
     );
-  const run = runId ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  const run = st.run ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  const from = st.from ?? 0;
+  const tabs = st.tabs ?? [c.tabId];
   const lines: string[] = [];
+  const report = (more: string) => [...(st.rest ? [`Run ${st.rest.done + 1} of ${st.rest.total}`] : []), ...lines, more].join("\n");
+  const hold = (next: number, tab: number, failed?: string) =>
+    pause({
+      run,
+      flow: f.name,
+      tabId: tabs[tab] ?? c.tabId,
+      tabs: [...tabs],
+      next,
+      vars,
+      owner: c.owner,
+      ...(st.rest ? { rest: st.rest } : {}),
+      failed,
+    });
   replaying.add(c.activityId);
+  running.set(run, tabs);
   try {
     // a flow that starts on another page goes there first
-    if (from === 0 && f.start && originOf(c.url) !== f.site) {
+    const first = f.steps[0];
+    const begins = f.start && !(first && "tool" in first && first.tool === "browser_navigate");
+    if (from === 0 && begins && (st.fresh || !samePage(c.url, f.start as string))) {
       await c.run("browser_navigate", { url: f.start, snapshot: false });
-      lines.push(`Opened ${truncate(f.start, 60)}`);
+      lines.push(`Opened ${truncate(f.start as string, 60)}`);
     }
     for (let i = from; i < f.steps.length; i++) {
-      const step = f.steps[i] as FlowStep;
+      const kept = f.steps[i] as FlowStep;
+      const swap = i === from ? st.replace : undefined;
+      const step: FlowStep = swap
+        ? { ...swap, say: describeStep(swap.tool, swap.args, labelOf(swap.args)), tab: "tool" in kept ? kept.tab : 0 }
+        : kept;
       c.summary(`Flow "${truncate(f.name, 24)}" ${i + 1}/${f.steps.length}: ${truncate(sayOf(step), 40)}`);
       if ("hand" in step) {
-        pause({ run, flow: f.name, tabId: c.tabId, next: i + 1, vars, owner: c.owner });
+        hold(i + 1, tabs.length - 1);
         return {
           done: false,
-          text: `${lines.join("\n")}${lines.length ? "\n" : ""}${i + 1}. Your part: ${step.hand}\nPaused at step ${i + 1} of ${f.steps.length} (run ${run}). Do this part, then call browser_flow {action:"resume", run:"${run}"}.`,
+          text: report(
+            `${i + 1}. Your part: ${step.hand}\nPaused at step ${i + 1} of ${f.steps.length} (run ${run}). Do this part${tabs.length > 1 ? ` on tab ${tabs.at(-1)}` : ""}, then call browser_flow {action:"resume", run:"${run}"}.`,
+          ),
         };
       }
-      const missingNow = new Set<string>();
-      const args = fill(step.args, vars, missingNow) as Record<string, unknown>;
+      const at = step.tab ?? 0;
       try {
-        await c.run(step.tool, { snapshot: false, ...args });
-        lines.push(`${i + 1}. ✓ ${step.say}`);
+        const tabId = await tabFor(tabs, at, c.signal);
+        const args = fill(step.args, vars, new Set()) as Record<string, unknown>;
+        if (!(await ready(tabId, step.tool, args, step.optional ? OPTIONAL_WAIT_MS : STEP_WAIT_MS, c.signal)) && step.optional) {
+          lines.push(`${i + 1}. - ${step.say}: not there, passed over`);
+          continue;
+        }
+        replayed.delete(c.activityId);
+        await c.run(step.tool, { snapshot: false, ...args, ...(at ? { tabId } : {}) });
+        if (swap) await keepStep(f, i, swap, replayed.get(c.activityId), at);
+        lines.push(`${i + 1}. ✓ ${swap ? sayOf(f.steps[i] as FlowStep) : step.say}`);
       } catch (e) {
         if (c.signal.aborted) throw e;
         const shape = toErrorShape(e);
-        pause({ run, flow: f.name, tabId: c.tabId, next: i, vars, owner: c.owner, failed: shape.message });
+        hold(i, at, shape.message);
         f.fails++;
         f.lastRun = Date.now();
         f.lastOk = false;
         void saveFlows();
         throw new HelmError(
           shape.code,
-          `${lines.join("\n")}${lines.length ? "\n" : ""}${i + 1}. ✗ ${step.say}: ${formatError(shape).replace(/\n/g, " ")}\nFlow "${f.name}" paused at step ${i + 1} of ${f.steps.length} (run ${run}).`,
-          `Fix it and go on: browser_flow {action:"resume", run:"${run}"} retries the step, skip:true skips it, replace:{tool,args} runs a corrected step and saves it into the flow.`,
+          report(
+            `${i + 1}. ✗ ${step.say}: ${formatError(shape).replace(/\n/g, " ")}\nFlow "${f.name}" paused at step ${i + 1} of ${f.steps.length} (run ${run}).`,
+          ),
+          `Fix it and go on: browser_flow {action:"resume", run:"${run}"} retries the step, skip:true skips it, skip:"always" also makes it optional from now on, replace:{tool,args} runs a corrected step and saves it into the flow.`,
         );
       }
     }
@@ -480,10 +723,93 @@ export async function runFlow(
     f.lastOk = true;
     void saveFlows();
     store.changed();
-    return { done: true, text: `${lines.join("\n")}\nFlow "${f.name}" done: ${f.steps.length} steps.` };
+    return { done: true, text: report(`Flow "${f.name}" done: ${f.steps.length} steps.`) };
   } finally {
     replaying.delete(c.activityId);
+    replayed.delete(c.activityId);
+    running.delete(run);
   }
+}
+
+/** The same flow once for each set of values. One short line per finished run; a run that stops keeps the rest for later. */
+export async function runEach(name: string, c: RunCtx, rest: Rest): Promise<{ text: string; done: boolean }> {
+  const f = need(name);
+  // before anything is done: half a list entered is worse than none
+  rest.sets.forEach((vars, i) => {
+    const lacks = f.vars.filter((v) => vars[v] === undefined);
+    if (lacks.length)
+      throw new HelmError(
+        "INVALID_ARGS",
+        `Set ${rest.done + i + 1} of ${rest.total} has no value for ${lacks.map((m) => `{{${m}}}`).join(", ")}.`,
+      );
+  });
+  const lines: string[] = [];
+  const { total } = rest;
+  let { sets, done } = rest;
+  for (; sets.length; done++) {
+    const [vars = {}, ...later] = sets;
+    const tab = await chrome.tabs.get(c.tabId).catch(() => null);
+    const r = await runFlow(name, { ...c, url: tab?.url ?? c.url }, vars, { fresh: done > 0, rest: { sets: later, done, total } }).catch(
+      (e) => {
+        const shape = toErrorShape(e);
+        throw c.signal.aborted ? e : new HelmError(shape.code, [...lines, shape.message].join("\n"), shape.hint);
+      },
+    );
+    if (!r.done) return { done: false, text: [...lines, r.text].join("\n") };
+    lines.push(`Run ${done + 1} of ${total} ✓ ${truncate(shownValues(vars), 60)}`.trimEnd());
+    sets = later;
+  }
+  return { done: true, text: `${lines.join("\n")}\nFlow "${f.name}" done ${total} times.` };
+}
+
+const PRIVATE_NAME = /pass|pwd|pin\b|secret|token|code|cvv|cvc|card|key/i;
+/** The values of one run, to tell the runs of a list apart; those that sound private stay out. */
+const shownValues = (vars: Record<string, string>) =>
+  Object.entries(vars)
+    .filter(([k]) => !PRIVATE_NAME.test(k))
+    .map(([, v]) => v)
+    .join(", ");
+
+const labelOf = (a: Record<string, unknown>) => (typeof a.label === "string" ? a.label : undefined);
+
+/** Two addresses of one kind of page: a flow for an order runs on the order that is open. */
+function samePage(a: string | undefined, b: string): boolean {
+  return originOf(a) === originOf(b) && pageKey(a ?? "") === pageKey(b);
+}
+
+/** Wait until the step's target is on the page and usable. Steps without one are always ready. */
+async function ready(tabId: number, tool: string, a: Record<string, unknown>, ms: number, signal: AbortSignal): Promise<boolean> {
+  if (!/^browser_(click|type|select|hover|focus|press|scroll)$/.test(tool)) return true;
+  const { label, near, selector } = a as { label?: string; near?: string; selector?: string };
+  if (!label && !selector) return true;
+  return (await frameWith(tabId, { label, near, selector }, ms, signal, true)) !== null;
+}
+
+/** The tab a step runs in. One that an earlier step opens may take a moment to be there. */
+async function tabFor(tabs: number[], at: number, signal: AbortSignal): Promise<number> {
+  for (let i = 0; tabs[at] === undefined && i < 50; i++) {
+    signal.throwIfAborted();
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const id = tabs[at];
+  if (id === undefined) throw new HelmError("NO_TAB", "The step before this one did not open the tab this step runs in.");
+  return id;
+}
+
+/** A corrected step worked: it goes into the flow the way a recording would have kept it, without what was typed into a password field. */
+async function keepStep(
+  f: Flow,
+  i: number,
+  given: { tool: string; args: Record<string, unknown> },
+  seen: ActStep | null | undefined,
+  tab: number,
+): Promise<void> {
+  const step = seen ?? (given.tool === "browser_type" ? null : toStep(given.tool, given.args, undefined));
+  if (!step) return;
+  f.steps[i] = inTab(step, tab);
+  f.vars = varsOf(f.steps);
+  f.updated = Date.now();
+  await saveFlows();
 }
 
 function pause(p: PausedRun): void {
@@ -514,30 +840,39 @@ export function cancelRun(run: string): void {
 export async function resumeFlow(
   p: PausedRun,
   c: RunCtx,
-  o: { skip?: boolean; replace?: { tool: string; args: Record<string, unknown> } },
+  o: { skip?: boolean | "always"; replace?: { tool: string; args: Record<string, unknown> } },
 ): Promise<{ text: string; done: boolean }> {
   const f = need(p.flow);
-  let next = p.next;
-  if (o.replace && p.failed) {
-    const step = toStep(o.replace.tool, o.replace.args, undefined);
-    if (!step)
-      throw new HelmError(
-        "INVALID_ARGS",
-        "That step cannot be saved into a flow.",
-        `Use one of ${FLOW_TOOLS.join(", ")}, with label or selector, not ref.`,
-      );
-    f.steps[next] = step;
-    f.vars = varsOf(f.steps);
-    f.updated = Date.now();
-    await saveFlows();
-  } else if (o.skip) next++;
-  return runFlow(f.name, c, p.vars, next, p.run);
+  let from = p.next;
+  const step = f.steps[from];
+  if (o.replace && !p.failed)
+    throw new HelmError(
+      "INVALID_ARGS",
+      `Run ${p.run} did not stop at a failed step, so there is none to replace: it waits for your part.`,
+      `Do that part, then call browser_flow {action:"resume", run:"${p.run}"}.`,
+    );
+  const replace = o.replace;
+  if (replace && !TOOLS.has(replace.tool))
+    throw new HelmError("INVALID_ARGS", "That step cannot be saved into a flow.", `Use one of ${FLOW_TOOLS.join(", ")}.`);
+  if (!replace && o.skip && p.failed) {
+    if (o.skip === "always" && step && "tool" in step) {
+      step.optional = true;
+      await saveFlows();
+    }
+    from++;
+  }
+  const r = await runFlow(f.name, c, p.vars, { from, run: p.run, tabs: p.tabs, rest: p.rest, replace });
+  if (!r.done || !p.rest?.sets.length) return r;
+  const more = await runEach(f.name, { ...c, tabId: p.tabs[0] ?? c.tabId }, { ...p.rest, done: p.rest.done + 1 });
+  return { done: more.done, text: `${r.text}\n${more.text}` };
 }
 
 export function forgetFlowTab(tabId: number): void {
   recent.delete(tabId);
   const before = recordings.length + paused.length;
   recordings = recordings.filter((r) => r.tabId !== tabId);
+  // a tab a step opened may close: the flow goes on in the one before
+  for (const r of recordings) if (r.tabs.includes(tabId)) r.tabs = r.tabs.map((t) => (t === tabId ? -1 : t));
   paused = paused.filter((p) => p.tabId !== tabId);
   if (recordings.length + paused.length !== before) {
     void saveSession();

@@ -1,0 +1,36 @@
+<!doctype html><meta charset="utf-8"><title>New tabs and copies</title>
+<h1>Things only a real click may do</h1>
+<a href="/nav-target.html" target="_blank" id="plain">Open the report</a>
+<a href="/nav-target.html" target="_blank" id="routed">Handled by the page</a>
+<a href="/nav-target.html" target="_blank" id="quiet">Stops the event</a>
+<button id="open">Open a window</button>
+<button id="two">Open two windows</button>
+<form action="/nav-target.html" target="_blank"><label>Query <input name="q"></label></form>
+<button id="copy">Copy the code</button>
+<button id="legacy">Copy the old way</button>
+<textarea id="src">legacy text</textarea>
+<p id="out"></p>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const out = $("out");
+  $("routed").addEventListener("click", (e) => {
+    e.preventDefault();
+    out.textContent = "routed in place";
+  });
+  $("quiet").addEventListener("click", (e) => e.stopPropagation());
+  $("open").onclick = () => window.open("/nav-target.html?from=script");
+  $("two").onclick = () => {
+    window.open("/nav-target.html?n=1");
+    window.open("/nav-target.html?n=2");
+  };
+  $("copy").onclick = () =>
+    navigator.clipboard.writeText("HELM-42").then(
+      () => (out.textContent = "copied"),
+      (e) => (out.textContent = `refused: ${e.name}`),
+    );
+  $("legacy").onclick = () => {
+    $("src").select();
+    out.textContent = document.execCommand("copy") ? "copied" : "refused";
+  };
+  if (location.hash === "#greedy") window.open("/nav-target.html?unasked");
+</script>

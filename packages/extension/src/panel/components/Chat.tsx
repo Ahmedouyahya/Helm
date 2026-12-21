@@ -46,6 +46,7 @@ export function ChatView() {
           setCfg(c);
           setEditing(false);
         }}
+        onForget={() => setCfg(null)}
         onCancel={cfg ? () => setEditing(false) : undefined}
       />
     );
@@ -54,7 +55,17 @@ export function ChatView() {
 
 // ───────── setup ─────────
 
-function Setup({ initial, onDone, onCancel }: { initial: ChatConfig | null; onDone: (c: ChatConfig) => void; onCancel?: () => void }) {
+function Setup({
+  initial,
+  onDone,
+  onForget,
+  onCancel,
+}: {
+  initial: ChatConfig | null;
+  onDone: (c: ChatConfig) => void;
+  onForget: () => void;
+  onCancel?: () => void;
+}) {
   const [provider, setProvider] = useState<Provider>(initial?.provider ?? "anthropic");
   const [model, setModel] = useState(initial?.model ?? DEFAULT_MODEL.anthropic);
   const [url, setUrl] = useState(initial?.url ?? "");
@@ -74,6 +85,8 @@ function Setup({ initial, onDone, onCancel }: { initial: ChatConfig | null; onDo
     await chrome.storage.local.remove([CONFIG_KEY]);
     await chrome.storage.session.remove([CHAT_KEY]);
     setKey("");
+    // the copy in memory goes too, or Cancel would carry on with the forgotten key
+    onForget();
     useStore.getState().toast(t("chat.forgotten"));
   };
   const field = "h-8 w-full rounded-lg border hairline bg-ink px-2.5 text-[12.5px] outline-none focus:border-[var(--accent)]";
@@ -218,7 +231,10 @@ function Conversation({ cfg, onEdit }: { cfg: ChatConfig; onEdit: () => void }) 
     ctrl.current = c;
     setBusy(true);
     let live: Item[] = [...items, { kind: "user", text: msg }];
+    // a new chat was started meanwhile: what this reply still says belongs to no chat on screen
+    const current = () => ctrl.current === c;
     const show = (next: Item[]) => {
+      if (!current()) return;
       live = next.slice(-MAX_ITEMS);
       setItems(live);
     };
@@ -249,15 +265,19 @@ function Conversation({ cfg, onEdit }: { cfg: ChatConfig; onEdit: () => void }) 
     } catch (e) {
       show([...live, { kind: "note", text: reason(e), tone: c.signal.aborted ? "warn" : "error" }]);
     } finally {
-      setBusy(false);
-      ctrl.current = null;
-      persist(live);
-      requestAnimationFrame(() => box.current?.focus());
+      if (current()) {
+        setBusy(false);
+        ctrl.current = null;
+        persist(live);
+        requestAnimationFrame(() => box.current?.focus());
+      }
     }
   };
 
   const reset = () => {
     ctrl.current?.abort();
+    ctrl.current = null;
+    setBusy(false);
     history.current = [];
     setItems([]);
     void chrome.storage.session.remove(CHAT_KEY);
@@ -273,7 +293,7 @@ function Conversation({ cfg, onEdit }: { cfg: ChatConfig; onEdit: () => void }) 
         <IconButton label={t("chat.new")} onClick={reset} disabled={!items.length && !busy}>
           <RotateCcw className="size-3.5" />
         </IconButton>
-        <IconButton label={t("chat.settings")} onClick={onEdit}>
+        <IconButton label={t("chat.settings")} onClick={onEdit} disabled={busy}>
           <Settings2 className="size-3.5" />
         </IconButton>
       </div>

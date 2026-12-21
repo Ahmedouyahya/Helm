@@ -1,0 +1,22 @@
+<!doctype html>
+<title>Late view</title>
+<h1>First view</h1>
+<nav><a href="/report-issues.html">report issues here</a> <a id="issues" href="/issues">Issues <span>330</span></a></nav>
+<main><p>Old content</p></main>
+<script>
+  // work no one outside the page can see, like a script that is still being compiled
+  const busy = async (ms) => {
+    for (const end = performance.now() + ms; performance.now() < end; ) await crypto.subtle.digest("SHA-256", new Uint8Array(1e6));
+  };
+  // a site that changes pages without loading one, the way many do: it is busy for a moment, then comes the
+  // address, a frame, a script for the new view, a short timer and another frame before anything is drawn
+  document.getElementById("issues").addEventListener("click", async (e) => {
+    e.preventDefault();
+    await busy(200);
+    history.pushState({}, "", "/issues");
+    requestAnimationFrame(async () => {
+      const view = await import("/late-view.js");
+      setTimeout(() => requestAnimationFrame(() => view.draw(document.querySelector("main"))), 80);
+    });
+  });
+</script>

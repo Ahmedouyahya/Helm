@@ -13,7 +13,15 @@ const TITLES: Record<ApprovalKind, string> = {
   risky: "Allow this action?",
   sensitive: "Sensitive site - continue?",
   guard: "Helm guard is holding a call",
+  close: "Close your tab?",
+  download: "Save this file?",
+  upload: "Send files to this page?",
 };
+
+/** Cards about a tab as a whole: calls that ask the same thing share one. Every other card is about one action. */
+const SHARED = new Set<ApprovalKind>(["claim", "deep", "sensitive"]);
+/** Cards that may come up with no tab to show them on: they are asked in the panel only. */
+const TABLESS = new Set<ApprovalKind>(["guard", "download"]);
 
 /**
  * Ask the user (panel card + on-page card + optional notification).
@@ -24,15 +32,15 @@ export async function requestApproval(
   tabId: number,
   opts: { reason?: string; agent?: string; signal?: AbortSignal; timeoutMs?: number; url?: string } = {},
 ): Promise<ApprovalDecision> {
-  // a guard question can be about a call with no tab yet (opening one): it is asked in the panel only
   const tab =
-    tabId < 0 && kind === "guard"
+    tabId < 0 && TABLESS.has(kind)
       ? { title: opts.url ?? "New tab", url: opts.url ?? "", favIconUrl: undefined }
       : await chrome.tabs.get(tabId).catch(() => null);
   if (!tab) throw new HelmError("NO_TAB", `Tab ${tabId} does not exist.`);
-  // one pending card per tab+kind: reuse it. Never for guard questions: each one is about a different action
   for (const a of store.approvals.values()) {
-    if (kind !== "guard" && a.tabId === tabId && a.kind === kind) return wait(a, opts.signal);
+    // a sensitive card names what is asked for (the page, or the cookies of a host): a yes counts for that alone
+    if (kind === "sensitive" && a.reason !== opts.reason) continue;
+    if (SHARED.has(kind) && a.tabId === tabId && a.kind === kind) return wait(a, opts.signal);
   }
   const now = Date.now();
   const a: Approval = {
@@ -106,6 +114,14 @@ export function dropApprovalsForTab(tabId: number): void {
   for (const a of store.approvals.values()) if (a.tabId === tabId) decide(a.id, "deny");
 }
 
+const WANTS: Partial<Record<ApprovalKind, string>> = {
+  claim: "wants to drive",
+  deep: "wants deep mode on",
+  close: "wants to close",
+  download: "wants to save a file from",
+  upload: "wants to send files to",
+};
+
 async function notify(a: Approval): Promise<void> {
   if (!store.settings.notifications || !chrome.notifications) return;
   // the panel already shows the card when it is open
@@ -115,10 +131,10 @@ async function notify(a: Approval): Promise<void> {
       type: "basic",
       iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
       title: `Helm · ${TITLES[a.kind]}`,
-      message: `${a.agent ?? "The agent"} wants ${a.kind === "claim" ? "to drive" : a.kind === "deep" ? "deep mode on" : "to act on"} ${a.origin || a.title}${a.reason ? ` - ${a.reason}` : ""}`,
-      buttons: [{ title: "Allow once" }, { title: "Deny" }],
-      requireInteraction: true,
+      message: `${a.agent ?? "The agent"} ${a.kind in WANTS ? WANTS[a.kind] : "wants to act on"} ${a.origin || a.title}${a.reason ? ` - ${a.reason}` : ""}`,
       priority: 2,
+      // Firefox refuses these two; there a click brings the tab forward, where the card is
+      ...(chrome.notifications.onButtonClicked ? { buttons: [{ title: "Allow once" }, { title: "Deny" }], requireInteraction: true } : {}),
     });
   } catch {
     /* notifications may be unavailable */

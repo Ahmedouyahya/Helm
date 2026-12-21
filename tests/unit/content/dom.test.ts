@@ -65,11 +65,42 @@ describe("refs", () => {
     expect(r.healed).toContain("re-rendered");
   });
 
+  it("finds a re-rendered element among others of its name by its row, or not at all", () => {
+    const rows = (names: string[]) =>
+      `<table>${names.map((n) => `<tr><td>${n}</td><td><button>Delete</button></td></tr>`).join("")}</table>`;
+    document.body.innerHTML = rows(["Ada", "Grace", "Linus"]);
+    const ref = dom.refFor(document.querySelectorAll("button")[1] as Element, "button", "Delete");
+    document.body.innerHTML = rows(["Ada", "Grace", "Linus"]);
+    expect(() => dom.resolve({ ref })).toThrow(/3 elements are now called "Delete"/);
+    dom.placeRef(ref, "Grace");
+    expect(dom.resolve({ ref }).el.closest("tr")?.textContent).toContain("Grace");
+    document.body.innerHTML = rows(["Ada", "Linus"]);
+    expect(() => dom.resolve({ ref })).toThrow(/not on the page/);
+  });
+
   it("throws ELEMENT_NOT_FOUND for unknown refs, selectors and labels", () => {
     expect(() => dom.resolve({ ref: "e99999" })).toThrow(/not on the page/);
     expect(() => dom.resolve({ selector: "#nope" })).toThrow(/No element/);
     expect(() => dom.resolve({ label: "Nothing" })).toThrow(/Nothing labelled/);
     expect(() => dom.resolve({})).toThrow(/Give ref/);
+  });
+
+  it("takes the label that answers best, not the first that contains it", () => {
+    document.body.innerHTML = `<a href="/1">report issues here</a><a href="/2">issues</a><a href="/3">Issues 330 (330)</a>
+      <a href="/4">video tutorials</a><a href="/5">Try the Tutorial first</a><a href="/6">Inbox (4)</a><a href="/7">Room 12</a>`;
+    const href = (l: string) => dom.findByLabel(l)?.getAttribute("href");
+    expect(href("Issues")).toBe("/3");
+    expect(href("issues")).toBe("/2");
+    expect(href("Tutorial")).toBe("/5");
+    expect(href("inbox")).toBe("/6");
+    expect(href("Room 12")).toBe("/7");
+    expect(href("tutor")).toBe("/4");
+  });
+  it("says so when several elements have the label", () => {
+    document.body.innerHTML = `<button>Delete</button><button>Delete</button><button>Save</button><div tabindex="0"><button>Open</button></div>`;
+    expect(dom.resolve({ label: "Delete" }).healed).toContain('2 elements answer to "Delete"');
+    expect(dom.resolve({ label: "Save" }).healed).toBeUndefined();
+    expect(dom.resolve({ label: "Open" }).healed).toBeUndefined();
   });
 
   it("finds by label, exact before partial", () => {
@@ -164,6 +195,54 @@ describe("waitIdle with pending page work", () => {
     expect(r.ms).toBeGreaterThanOrEqual(1000);
     expect(r.ms).toBeLessThan(2000);
   });
+  it("returns soon when nothing is pending and nothing can be missing from the counts", async () => {
+    for (const [detail, least, most] of [
+      ["0 0 0 2", 55, 130],
+      ["0 0 0 1", 115, 190],
+      ["0 0 0 0", 195, 290],
+    ] as const) {
+      const off = answer(detail);
+      const r = await waitIdle();
+      off();
+      expect(r.quiet).toBe(true);
+      expect(r.ms).toBeGreaterThanOrEqual(least);
+      expect(r.ms).toBeLessThan(most);
+    }
+  });
+  it("gives what a request brings a moment to reach the page", async () => {
+    let off = answer("0 1 0 2");
+    setTimeout(() => {
+      off();
+      off = answer("0 0 0 2");
+    }, 150);
+    const r = await waitIdle();
+    off();
+    expect(r.ms).toBeGreaterThanOrEqual(200);
+    expect(r.ms).toBeLessThan(330);
+  });
+  it("does not wait the whole cap for a page that never rests", async () => {
+    const off = answer("0 0 0 2");
+    const ticker = setInterval(() => document.body.setAttribute("data-tick", String(Math.random())), 15);
+    const r = await waitIdle();
+    clearInterval(ticker);
+    off();
+    expect(r.quiet).toBe(false);
+    expect(r.ms).toBeGreaterThanOrEqual(1200);
+    expect(r.ms).toBeLessThan(1500);
+  });
+  it("gives a page that took over a link a moment to begin going there", async () => {
+    const off = answer("0 0 0 2");
+    const here = location.href;
+    setTimeout(() => history.pushState({}, "", "/elsewhere"), 250);
+    const r = await waitIdle(undefined, undefined, true, true);
+    expect(location.pathname).toBe("/elsewhere");
+    expect(r.ms).toBeLessThan(450);
+    const still = await waitIdle(undefined, undefined, true, true);
+    history.replaceState({}, "", here);
+    off();
+    expect(still.ms).toBeGreaterThanOrEqual(600);
+    expect(still.ms).toBeLessThan(800);
+  });
   it("waits for a request in flight up to the cap", async () => {
     const off = answer("0 1");
     const r = await waitIdle(50, 400);
@@ -196,5 +275,55 @@ describe("label misses", () => {
     } catch (e) {
       expect((e as { hint?: string }).hint).toContain('Closest labels here: "Sign in", "Sign up"');
     }
+  });
+});
+
+describe("finding controls without walking the page", () => {
+  const html = `<main><h1>Title</h1><p>Intro <a href="/a">First</a></p><div role="status">Saved</div>
+    <ul><li><button>Edit one</button></li><li><button aria-label="Edit two">x</button></li></ul><input placeholder="Edit three"></main>`;
+  const controlsOf = (els: ArrayLike<Element>) => Array.from(els).filter((e) => dom.isCandidate(e) || dom.headingLevel(e));
+
+  it("gives the same controls in the same order as the walk", () => {
+    document.body.innerHTML = html;
+    expect(controlsOf(dom.controls())).toEqual(controlsOf(dom.walk(document)));
+    expect(Array.isArray(dom.controls())).toBe(false);
+  });
+
+  it("walks a page that has shadow roots, and does not count Helm's overlay as one", () => {
+    document.body.innerHTML = html;
+    const overlay = document.createElement(dom.OVERLAY_TAG);
+    overlay.attachShadow({ mode: "open" }).innerHTML = "<button>Stop</button>";
+    document.documentElement.append(overlay);
+    expect(dom.shadowRootsIn(document)).toHaveLength(0);
+    const card = document.createElement("user-card");
+    card.attachShadow({ mode: "open" }).innerHTML = "<div><button>Inside</button></div>";
+    document.querySelector("main")?.append(card);
+    const nested = document.createElement("div");
+    nested.attachShadow({ mode: "open" }).innerHTML = "<button>Deeper</button>";
+    card.shadowRoot?.append(nested);
+    expect(dom.shadowRootsIn(document)).toHaveLength(2);
+    const names = controlsOf(dom.controls()).map(dom.accName);
+    expect(names.slice(-2)).toEqual(["Inside", "Deeper"]);
+    expect(names).not.toContain("Stop");
+    overlay.remove();
+  });
+
+  it("passes over parts of the page without the text", () => {
+    document.body.innerHTML = html;
+    expect(dom.withText("first").map((e) => e.localName)).toEqual(["main", "p", "a"]);
+    expect(dom.withText("nowhere")).toEqual([]);
+  });
+
+  it("slotted content comes where its slot is, once", () => {
+    document.body.innerHTML = "<div id=host><b slot=x>B</b><i>I</i></div><p>after</p>";
+    const host = document.querySelector("#host") as Element;
+    host.attachShadow({ mode: "open" }).innerHTML = "<slot></slot><u></u><slot name=x></slot>";
+    expect(dom.walk(document.body).map((e) => e.localName)).toEqual(["div", "slot", "i", "u", "slot", "b", "p"]);
+  });
+
+  it("counts what is past the cap without reading it", () => {
+    document.body.innerHTML = Array.from({ length: 450 }, (_, i) => `<button>B${i}</button>`).join("");
+    const snap = buildSnapshot("interactive");
+    expect([snap.nodes.length, snap.truncated]).toEqual([400, 50]);
   });
 });

@@ -1,7 +1,23 @@
-import { compareVersions, REPO, VERSION } from "@helm/shared";
+import { compareVersions, HelmError, REPO, VERSION } from "@helm/shared";
 import type { UpdateInfo } from "../../common/types.ts";
+import { askBridge } from "../core/bridge-link.ts";
+import { carryOver } from "../core/carry.ts";
+import { store } from "../core/store.ts";
+
+/**
+ * Newer versions of Helm: is one published, install it through the bridge, and notice a newer build in
+ * the extension's own folder. The extension never fetches or runs new code: the bridge runs
+ * `npm run update` in the cloned folder (git pull, install, build), and the browser loads the result.
+ */
 
 const CHECK_TIMEOUT_MS = 8000;
+const CHECK_EVERY_MS = 24 * 3600_000;
+const CHECKED_KEY = "updateCheckedAt";
+/** The bridge says at once that it started; an older one does not know the request. */
+const ANSWER_MS = 8000;
+const INSTALL_MS = 15 * 60_000;
+/** Nothing done for this long: a reload disturbs nobody. */
+const IDLE_MS = 60_000;
 
 async function getJson(url: string): Promise<{ status: number; body: unknown }> {
   const r = await fetch(url, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS), cache: "no-store", credentials: "omit" });
@@ -9,11 +25,17 @@ async function getJson(url: string): Promise<{ status: number; body: unknown }> 
 }
 
 /**
- * Is a newer Helm published? The only request Helm ever makes off this machine, and only when
- * the user or the agent asks: the latest release of the project, or, before the first release,
- * the version on the main branch. Nothing about this browser is sent.
+ * Is a newer Helm published? The latest release of the project, or, before the first release, the
+ * version on the main branch. Asked when the user or the agent wants to know, and once a day if the
+ * user turned that on. Nothing about this browser is sent.
  */
 export async function checkUpdate(): Promise<UpdateInfo> {
+  const info = await ask();
+  if (!info.error) setUpdate({ latest: info.newer ? info.latest : undefined, url: info.url });
+  return { ...info, ready: await newBuild() };
+}
+
+async function ask(): Promise<UpdateInfo> {
   const page = `https://github.com/${REPO}/releases`;
   try {
     const rel = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`);
@@ -34,14 +56,99 @@ export async function checkUpdate(): Promise<UpdateInfo> {
 }
 
 export function updateText(u: UpdateInfo): string {
-  if (u.error) return `Helm ${u.current}. ${u.error}`;
-  if (!u.newer) return `Helm ${u.current} is the newest version.`;
-  return `Helm ${u.latest} is available (this is ${u.current}). ${u.url}
-To update a cloned copy: run \`npm run update\` in the Helm folder (it pulls, installs and rebuilds), then call browser_update {action:"reload"} to load the new extension, and restart the agent so it starts the new bridge.
-To update a release download: get the new extension zip and bridge file from the link, replace the old ones, and reload the extension.`;
+  const lines: string[] = [];
+  if (u.error) lines.push(`Helm ${u.current}. ${u.error}`);
+  else if (!u.newer) lines.push(`Helm ${u.current} is the newest version.`);
+  else
+    lines.push(
+      `Helm ${u.latest} is available (this is ${u.current}). ${u.url}`,
+      'In a cloned copy, browser_update {action:"install"} does it all: it pulls, installs, rebuilds and reloads the extension (the same as `npm run update` in the Helm folder). If something fails, the old version stays.',
+      "For a release download: get the new extension zip and bridge file from the link, replace the old ones, and reload the extension.",
+    );
+  if (u.ready) lines.push('A newer build is already in the extension\'s folder: browser_update {action:"reload"} loads it.');
+  return lines.join("\n");
+}
+
+function setUpdate(patch: Partial<typeof store.update>): void {
+  Object.assign(store.update, patch);
+  store.changed();
+}
+
+/** Is the build in the extension's folder another one than the build that runs? */
+async function newBuild(): Promise<boolean> {
+  try {
+    const r = await fetch(chrome.runtime.getURL("build.json"), { cache: "no-store" });
+    const { build } = (await r.json()) as { build?: string };
+    const ready = typeof build === "string" && build !== __HELM_BUILD__;
+    if (ready !== Boolean(store.update.ready)) setUpdate({ ready });
+    return ready;
+  } catch {
+    // in the middle of a build, or a store install without the file
+    return false;
+  }
+}
+
+let installing: Promise<{ text: string; ready: boolean }> | null = null;
+
+/** Have the bridge update the cloned folder it runs from. Resolves when the new build is on disk. */
+export function installUpdate(): Promise<{ text: string; ready: boolean }> {
+  installing ??= (async () => {
+    setUpdate({ installing: true, note: undefined });
+    try {
+      const r = await askBridge({ answerMs: ANSWER_MS, totalMs: INSTALL_MS });
+      if (!r.ok) throw new HelmError("INTERNAL", r.text, "The version you have keeps working.");
+      const ready = await newBuild();
+      setUpdate({ installing: false, ...(ready ? { latest: undefined } : {}) });
+      return { text: r.text, ready };
+    } catch (e) {
+      setUpdate({ installing: false, note: ((e as Error).message.split("\n")[0] ?? "").replace(/^✗\s*/, "") });
+      throw e;
+    }
+  })().finally(() => {
+    installing = null;
+  });
+  return installing;
 }
 
 /** Reload the extension shortly, so the answer to the call that asked for it still gets out. */
 export function reloadSoon(): void {
-  setTimeout(() => chrome.runtime.reload(), 400);
+  setTimeout(() => {
+    void store
+      .persist()
+      .then(carryOver)
+      .catch(() => {})
+      .then(() => chrome.runtime.reload());
+  }, 400);
+}
+
+/** Nobody is using Helm right now, and a reload would lose nothing. */
+function idle(now: number): boolean {
+  const last = store.activity[store.activity.length - 1];
+  return (
+    !store.running.size &&
+    !store.approvals.size &&
+    !store.takeover &&
+    !store.flowRecording &&
+    !store.flowPaused.length &&
+    // a reload would close the panel under the user's hand: there it is a button instead
+    !store.panels.size &&
+    now - (last ? last.started + (last.duration ?? 0) : 0) > IDLE_MS
+  );
+}
+
+/** Called every half minute: load a finished build, and look for a published version once a day if the user wants that. */
+export async function updateTick(now = Date.now()): Promise<void> {
+  await store.ready;
+  const how = store.settings.updates;
+  if ((await newBuild()) && how === "auto" && idle(now)) return reloadSoon();
+  if (how === "off" || installing) return;
+  const at = Number((await chrome.storage.local.get(CHECKED_KEY))[CHECKED_KEY]) || 0;
+  if (now - at < CHECK_EVERY_MS) return;
+  // an install swaps the extension's files, which the running worker still loads into pages: not in the
+  // middle of a task. With the panel open it is offered there instead.
+  const quiet = idle(now);
+  if (how === "auto" && !quiet && !store.panels.size) return;
+  await chrome.storage.local.set({ [CHECKED_KEY]: now });
+  const info = await checkUpdate();
+  if (info.newer && how === "auto" && quiet) await installUpdate().catch(() => {});
 }

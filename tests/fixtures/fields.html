@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>Fields</title>
+<h1>Fields with a fixed form</h1>
+<label>Day <input id="day" type="date"></label>
+<label>Hour <input id="hour" type="time"></label>
+<label>Count <input id="count" type="number"></label>
+<label>Tint <input id="tint" type="color"></label>
+<label>Volume <input id="volume" type="range" min="0" max="100"></label>
+<label>Code <input id="code"></label>
+<div id="editor" contenteditable="true" aria-label="Editor">old text</div>
+<p id="log"></p>
+<script>
+  const seen = (window.seen = []);
+  for (const el of document.querySelectorAll("input")) el.addEventListener("change", () => seen.push(`${el.id}=${el.value}`));
+  // a page that keeps only digits
+  code.addEventListener("input", () => (code.value = code.value.replace(/\D/g, "")));
+  code.addEventListener("focus", () => seen.push("focus"));
+  document.addEventListener("keydown", (e) => seen.push(`${e.key}:${e.keyCode}:${e.which}`));
+  editor.addEventListener("beforeinput", (e) => {
+    seen.push(`before:${e.inputType}`);
+    if (e.data === "forbidden") e.preventDefault();
+  });
+</script>

@@ -1,12 +1,14 @@
 import { HelmError } from "@helm/shared/errors";
-import { clean, deepQueryAll, describe, isVisible, resolve, type TargetArgs, targetOf } from "../dom.ts";
+import { locateTarget } from "../await.ts";
+import { clean, deepQueryAll, describe, isVisible, type TargetArgs, targetOf } from "../dom.ts";
 import { type ActionResult, center } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
 import { dispatchClick } from "./click.ts";
+import { look } from "./risk.ts";
 
-export async function select(t: TargetArgs & { values: string[]; el?: Element }): Promise<ActionResult> {
-  const el = t.el ?? resolve(t).el;
+export async function select(t: TargetArgs & { values: string[]; el?: Element; asks?: boolean }): Promise<ActionResult> {
+  const el = t.el ?? (await locateTarget(t, true)).el;
   await reveal(el);
   await overlay.point(el, "Select");
   const want = t.values.map((v) => v.trim().toLowerCase());
@@ -36,6 +38,7 @@ export async function select(t: TargetArgs & { values: string[]; el?: Element })
     return { summary: `Selected ${picked.map((p) => `"${clean(p, 30)}"`).join(", ")} in ${describe(el)}`, target };
   }
   // custom combobox/listbox: open it, then click the matching option
+  if (t.asks) mayPress(el);
   const { x, y } = center(el);
   await dispatchClick(el, x, y, "left", 1);
   await sleep(150);
@@ -44,6 +47,7 @@ export async function select(t: TargetArgs & { values: string[]; el?: Element })
   for (const v of want) {
     const opt = options.find((o) => norm(o.textContent ?? "") === v || o.getAttribute("data-value")?.toLowerCase() === v);
     if (!opt) continue;
+    if (t.asks) mayPress(opt);
     const c = center(opt);
     await dispatchClick(opt, c.x, c.y, "left", 1);
     picked.push(clean(opt.textContent, 30));
@@ -57,6 +61,17 @@ export async function select(t: TargetArgs & { values: string[]; el?: Element })
     );
   await waitIdle();
   return { summary: `Selected ${picked.map((p) => `"${p}"`).join(", ")} in ${describe(el)}`, target };
+}
+
+/** The user is asked before a click on something like "Delete", and only browser_click asks. */
+function mayPress(el: Element): void {
+  const [risk] = look(el).risky;
+  if (risk)
+    throw new HelmError(
+      "DENIED",
+      `The user is asked before a click on "${clean(risk.name, 60)}", so browser_select does not click it.`,
+      "Click it with browser_click: the user is asked then.",
+    );
 }
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();

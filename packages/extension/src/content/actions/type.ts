@@ -1,6 +1,9 @@
 import { HelmError } from "@helm/shared/errors";
 import { parseChord } from "@helm/shared/keys";
 import { secretHostMatches } from "@helm/shared/text";
+import { firesBeforeInput } from "../../common/browser.ts";
+import type { Allowed } from "../../common/risk.ts";
+import { locateTarget } from "../await.ts";
 import { abortCheck } from "../cancel.ts";
 import {
   accName,
@@ -10,34 +13,53 @@ import {
   describe,
   isSensitiveField,
   markSecretField,
-  resolve,
   roleOf,
+  type Target,
   type TargetArgs,
   targetOf,
 } from "../dom.ts";
-import { type ActionResult, caretToEnd, center, insertText, isTextField, key, mods, nativeSetValue } from "../input.ts";
+import {
+  type ActionResult,
+  badValue,
+  caretToEnd,
+  center,
+  focusOn,
+  insertText,
+  isPickerField,
+  isTextField,
+  key,
+  mods,
+  nativeSetValue,
+} from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { sleep, waitIdle } from "../wait.ts";
+import { defaultButton, editableTarget } from "./forms.ts";
+import { still } from "./risk.ts";
 import { select } from "./select.ts";
 
-export function editableTarget(el: Element): Element {
-  if (isTextField(el) || (el as HTMLElement).isContentEditable || el instanceof HTMLSelectElement) return el;
-  // a wrapper/label around the real field
-  const inner = el.querySelector("input:not([type=hidden]),textarea,[contenteditable]:not([contenteditable=false])");
-  if (inner) return inner;
-  if (el instanceof HTMLLabelElement && el.control) return el.control;
-  return el;
+/**
+ * Ask the page before editing: rich editors take the text from beforeinput and cancel it. Firefox fires
+ * the event for execCommand itself; Chromium does not, so there it is sent here. False: the page took over.
+ */
+function beforeInput(el: HTMLElement, inputType: string, data: string | null): boolean {
+  if (firesBeforeInput()) return true;
+  const sel = getSelection();
+  const at = sel?.rangeCount ? sel.getRangeAt(0) : null;
+  const targetRanges = at ? [new StaticRange(at)] : [];
+  return el.dispatchEvent(
+    new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data, targetRanges }),
+  );
 }
 
 export function insertIntoContentEditable(el: HTMLElement, text: string, clear: boolean): void {
-  el.focus();
+  focusOn(el);
   const sel = getSelection();
   if (clear) {
     const range = document.createRange();
     range.selectNodeContents(el);
     sel?.removeAllRanges();
     sel?.addRange(range);
-    if (!document.execCommand("delete")) el.textContent = "";
+    if (el.textContent && beforeInput(el, "deleteContentBackward", null) && !document.execCommand("delete")) el.textContent = "";
   } else {
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -45,6 +67,7 @@ export function insertIntoContentEditable(el: HTMLElement, text: string, clear: 
     sel?.removeAllRanges();
     sel?.addRange(range);
   }
+  if (!text || !beforeInput(el, "insertText", text)) return;
   if (!document.execCommand("insertText", false, text)) {
     el.textContent = (clear ? "" : (el.textContent ?? "")) + text;
     el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
@@ -71,9 +94,17 @@ function acceptSecret(el: Element, sites: string[]): void {
 }
 
 export async function type(
-  t: TargetArgs & { text: string; clear: boolean; submit: boolean; natural?: boolean; shownAs?: string; secretSites?: string[] },
+  t: TargetArgs & {
+    text: string;
+    clear: boolean;
+    submit: boolean;
+    natural?: boolean;
+    shownAs?: string;
+    secretSites?: string[];
+    allowed?: Allowed;
+  },
 ): Promise<ActionResult> {
-  const { el: raw, healed } = resolve(t);
+  const { el: raw, healed } = await locateTarget(t, true);
   const el = editableTarget(raw);
   if (t.secretSites) acceptSecret(el, t.secretSites);
   await reveal(el);
@@ -97,10 +128,21 @@ export async function type(
     }
   };
   const notes: string[] = [];
-  if (isTextField(el)) {
+  if (isTextField(el) || isPickerField(el)) {
     if (el.disabled || el.readOnly) throw new HelmError("INVALID_ARGS", `${desc} is ${el.disabled ? "disabled" : "read-only"}.`);
+    // the browser would drop a value in the wrong form without a word: refuse it before the field is touched
+    const wrong = el instanceof HTMLInputElement ? badValue(el, t.clear ? t.text : el.value + t.text) : "";
+    if (wrong)
+      throw new HelmError("INVALID_ARGS", `${desc} ${wrong}; ${shown} would leave it empty.`, "Type the value again in that form.");
+  }
+  if (isPickerField(el)) {
+    focusOn(el);
+    nativeSetValue(el, t.text.trim());
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else if (isTextField(el)) {
     const wasFocused = deepActiveElement() === el;
-    el.focus();
+    focusOn(el);
     if (t.clear) nativeSetValue(el, "");
     // without clear, type where the caret is if the field already had focus, else append
     else if (!wasFocused) caretToEnd(el);
@@ -112,7 +154,8 @@ export async function type(
       return n;
     };
     let typed = 0;
-    if (paced) {
+    // half a number ("1.") reads back as empty, so a number goes in whole
+    if (paced && el.type !== "number") {
       const check = abortCheck();
       for (const ch of t.text) {
         check();
@@ -130,7 +173,7 @@ export async function type(
       );
   } else if ((el as HTMLElement).isContentEditable) {
     if (paced) {
-      (el as HTMLElement).focus();
+      focusOn(el as HTMLElement);
       if (t.clear) insertIntoContentEditable(el as HTMLElement, "", true);
       const check = abortCheck();
       for (const ch of t.text) {
@@ -144,16 +187,37 @@ export async function type(
   }
   if (paced) await sleep(80 + Math.random() * 120);
   let submitted = "";
-  if (t.submit) {
+  if (t.submit && !still(el, t.allowed, { sends: true })) {
+    // typing can change the button that sends the form: that one was not asked about
+    notes.push("Not submitted: the typing changed what Enter does here. Press Enter or click the button in a call of its own.");
+  } else if (t.submit) {
     announce(target);
     submitted = submitFrom(el);
   }
   await waitIdle();
+  const typedAll = !notes.length && !t.submit && el.isConnected;
+  if (typedAll) notes.push(...valueNote(el, t.text, sensitive || Boolean(t.shownAs)));
   return {
     summary: [`Typed ${shown} into ${desc}${submitted ? ` and ${submitted}` : ""}`, ...(healed ? [healed] : []), ...notes].join("\n"),
     sensitive,
     target,
   };
+}
+
+/** What the field holds when that is not what was typed: a mask, a limit or a page that put its own value back. */
+function valueNote(el: Element, text: string, secret: boolean): string[] {
+  const flat = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+  const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+  const now = field ? el.value : (el.textContent ?? "");
+  if (flat(now).includes(flat(text))) return [];
+  // editors turn text into markup of their own; only one that took nothing is worth a word
+  if (!field) return now.trim() ? [] : ["Note: the page blocked the input; the editor is empty."];
+  if (secret) return ["Note: the page changed what was typed."];
+  return [
+    now
+      ? `Note: the page changed what was typed; the field now holds "${clean(now, 60)}".`
+      : "Note: the page emptied the field after the typing.",
+  ];
 }
 
 /** Why the browser would refuse to submit this form, if it would. */
@@ -181,9 +245,8 @@ export function submitFrom(el: Element): string {
 export function submitForm(form: HTMLFormElement): string {
   const invalid = invalidNote(form);
   if (invalid) return `did not submit - ${invalid}`;
-  const submitter = form.querySelector("button[type=submit],input[type=submit],button:not([type])") as HTMLButtonElement | null;
   try {
-    form.requestSubmit(submitter && submitter.form === form ? submitter : undefined);
+    form.requestSubmit(defaultButton(form) ?? undefined);
   } catch {
     form.requestSubmit();
   }
@@ -191,16 +254,24 @@ export function submitForm(form: HTMLFormElement): string {
 }
 
 /** Typing setup for trusted (CDP) input: focus the field and clear it. */
-export async function typeFocus(
-  t: TargetArgs & { clear: boolean; secretSites?: string[] },
-): Promise<{ x: number; y: number; name: string; role: string; sensitive: boolean; target: { role: string; name: string } }> {
-  const { el: raw } = resolve(t);
+export async function typeFocus(t: TargetArgs & { clear: boolean; secretSites?: string[] }): Promise<{
+  x: number;
+  y: number;
+  name: string;
+  role: string;
+  sensitive: boolean;
+  whole: boolean;
+  target: Target;
+}> {
+  const { el: raw } = await locateTarget(t, true);
   const el = editableTarget(raw);
+  // keys go into a picker's own parts, in the order of the user's language: such a value is set whole instead
+  const whole = isPickerField(el);
   if (t.secretSites) acceptSecret(el, t.secretSites);
   await reveal(el);
   await overlay.point(el, "Type");
-  (el as HTMLElement).focus();
-  if (t.clear) {
+  focusOn(el as HTMLElement);
+  if (t.clear && !whole) {
     if (isTextField(el)) {
       nativeSetValue(el, "");
       el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward" }));
@@ -212,5 +283,5 @@ export async function typeFocus(
       document.execCommand("delete");
     }
   }
-  return { ...center(el), name: accName(el), role: roleOf(el), sensitive: isSensitiveField(el), target: targetOf(el) };
+  return { ...center(el), name: accName(el), role: roleOf(el), sensitive: isSensitiveField(el), whole, target: targetOf(el) };
 }

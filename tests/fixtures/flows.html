@@ -1,0 +1,34 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Flow desk · Fixture</title>
+<style>body{font:14px system-ui;margin:20px} label{display:block;margin:6px 0} td,th{padding:4px 10px} [contenteditable]{border:1px solid #999;min-height:24px;width:300px;padding:4px}</style></head>
+<body><main>
+<h1>Flow desk</h1>
+<button id="long" onclick="hit('long')">Send the quarterly report to everybody on the finance team right away please</button>
+<label id="tos-label"><input id="tos" type="checkbox"> I agree</label>
+<form id="search"><label>Search <input id="q" name="q"></label><button id="go">Find</button></form>
+<label>Volume <input id="vol" type="range" min="0" max="10" value="2"></label>
+<div id="note" contenteditable="true" aria-label="Note"></div>
+<div id="host"></div>
+<table id="rows"><tbody>
+<tr><td>Order 41</td><td>Ada</td><td><button onclick="hit('del41')">Delete</button></td></tr>
+<tr><td>Order 42</td><td>Grace</td><td><button onclick="hit('del42')">Delete</button></td></tr>
+<tr><td>Order 43</td><td>Linus</td><td><button onclick="hit('del43')">Delete</button></td></tr>
+</tbody></table>
+<button id="icon" data-testid="refresh" onclick="hit('icon')"><svg width="12" height="12"><circle cx="6" cy="6" r="5"/></svg></button>
+<label>Password <input id="pw" type="password"></label>
+<label>Colors <select id="colors" multiple size="3"><option>Red</option><option>Green</option><option>Blue</option></select></label>
+<button id="later" onclick="setTimeout(()=>{const b=document.createElement('button');b.textContent='Late step';b.onclick=()=>hit('late');document.querySelector('main').append(b)},1800)">Prepare</button>
+<p><a id="pop" href="/nav-target.html" target="_blank">Open in a new tab</a></p>
+<iframe id="fr" src="/flows-frame.html" width="300" height="60" title="Help"></iframe>
+<p id="log" role="status"></p>
+</main>
+<script>
+const hits = [];
+function hit(n){ hits.push(n); document.getElementById('log').textContent = hits.join(' '); }
+tos.addEventListener('change', () => hit('tos:' + tos.checked));
+search.addEventListener('submit', (e) => { e.preventDefault(); hit('submit:' + q.value); });
+vol.addEventListener('change', () => hit('vol:' + vol.value));
+const r = host.attachShadow({ mode: 'open' });
+r.innerHTML = '<button>Shadow save</button>';
+r.querySelector('button').onclick = () => hit('shadow');
+addEventListener('message', (e) => { if (e.data === 'frame-hit') hit('frame'); });
+</script></body></html>

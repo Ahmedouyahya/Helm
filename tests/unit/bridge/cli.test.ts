@@ -12,7 +12,13 @@ describe("parsePort", () => {
 
 describe("parseCli", () => {
   it("defaults to serving on the default port", () => {
-    expect(parseCli([], {})).toEqual({ command: "serve", port: DEFAULT_PORT, allowedIds: [EXTENSION_ID], token: undefined });
+    expect(parseCli([], {})).toEqual({
+      command: "serve",
+      port: DEFAULT_PORT,
+      allowedIds: [EXTENSION_ID],
+      token: undefined,
+      firefox: false,
+    });
   });
 
   it("reads flags before env", () => {
@@ -33,12 +39,27 @@ describe("parseCli", () => {
     expect(parseCli([], { HELM_TOKEN: "" }).token).toBeUndefined();
   });
 
+  it("accepts Firefox only when asked to", () => {
+    expect(parseCli(["--firefox"], {}).firefox).toBe(true);
+    expect(parseCli([], { HELM_FIREFOX: "1" }).firefox).toBe(true);
+    expect(parseCli([], { HELM_FIREFOX: "" }).firefox).toBe(false);
+  });
+
   it("refuses a bad port", () => {
     expect(() => parseCli(["--port", "nope"], {})).toThrow(/invalid port/);
   });
 });
 
 describe("configSnippet", () => {
+  it("tells the bridge about Firefox in both shapes", () => {
+    const common = configSnippet("/x/index.js", 8790, "common", true) as { mcpServers: { helm: { env: unknown } } };
+    expect(common.mcpServers.helm.env).toEqual({ HELM_PORT: "8790", HELM_FIREFOX: "1" });
+    expect(configSnippet("/x/index.js", 8777, "opencode", true)).toMatchObject({
+      mcp: { servers: { helm: { environment: { HELM_FIREFOX: "1" } } } },
+    });
+    expect(JSON.stringify(configSnippet("/x/index.js", 8777))).not.toContain("env");
+  });
+
   it("nests the entry under mcp.servers.helm", () => {
     expect(configSnippet("/x/index.js", 8790, "opencode")).toMatchObject({
       mcp: { servers: { helm: { command: ["node", "/x/index.js"] } } },

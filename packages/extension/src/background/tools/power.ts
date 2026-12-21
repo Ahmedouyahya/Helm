@@ -1,5 +1,6 @@
 import { formatError, HelmError, shortUrl, toErrorShape, truncate } from "@helm/shared";
 import { asHelmError } from "../core/cancellation.ts";
+import { deepNeeded, deepSupported } from "../core/firefox.ts";
 import { store } from "../core/store.ts";
 import { textToBase64 } from "../services/base64.ts";
 import { cdp, enableDomain, isAttached } from "../services/cdp.ts";
@@ -7,7 +8,7 @@ import { interceptRules } from "../services/deep/intercept.ts";
 import { clearLog, entries, fillBodies, filterEntries, startCapture, stopCapture, toHar } from "../services/network.ts";
 import { getTab, pageAfter, viewer } from "../services/page.ts";
 import { injectHooks } from "../services/tabs.ts";
-import { assertWebUrl, ok } from "./common.ts";
+import { assertWebUrl, guardScript, ok } from "./common.ts";
 import { byAction, say, type ToolSpecs } from "./types.ts";
 
 const PRESETS = {
@@ -64,7 +65,7 @@ export const powerTools = {
         case "start":
           await startCapture(tabId);
           return ok(
-            `Recording network for tab ${tabId} (${isAttached(tabId) ? "deep mode: headers, timings, bodies" : "metadata via webRequest; enable deep mode for response bodies"}). Reload or act, then use action "dump".`,
+            `Recording network for tab ${tabId} (${isAttached(tabId) ? "deep mode: headers, timings, bodies" : `metadata via webRequest${deepSupported() ? "; enable deep mode for response bodies" : ""}`}). Reload or act, then use action "dump".`,
             "Started network capture",
           );
         case "stop":
@@ -94,11 +95,7 @@ export const powerTools = {
           list = list.slice(-limit);
           if (a.includeBodies) {
             if (!isAttached(tabId))
-              throw new HelmError(
-                "DEEP_MODE_REQUIRED",
-                "Response bodies need deep mode.",
-                "Call browser_deep_mode {enable:true}, then start capture again.",
-              );
+              throw deepNeeded("Response bodies need deep mode.", "Call browser_deep_mode {enable:true}, then start capture again.");
             await fillBodies(tabId, list);
           }
           if (!list.length) return ok("No matching requests.");
@@ -296,6 +293,13 @@ export const powerTools = {
     async run(a, ctx) {
       const blocked = blockedCdpMethod(a.method, a.params);
       if (blocked) throw new HelmError("DENIED", `${a.method} is not available through browser_cdp: ${blocked}`);
+      if (store.settings.confirmRisky && /^Input\.(?!setIgnore)/.test(a.method))
+        throw new HelmError(
+          "DENIED",
+          `${a.method} is not available while the user is asked before risky clicks.`,
+          "Use browser_click, browser_press or browser_type with trusted:true.",
+        );
+      await guardScript(ctx, stringsIn(a.params).join("\n"));
       const r = await cdp(ctx.tabId, a.method, a.params ?? {});
       const text = JSON.stringify(r, null, 1);
       return ok(text.length > 60_000 ? `${text.slice(0, 60_000)}\n… [truncated]` : text, `CDP ${a.method}`);
@@ -388,6 +392,12 @@ const CDP_ALLOWED_DOMAINS = new Set([
   "WebAudio",
   "WebAuthn",
 ]);
+
+/** Every text in the parameters, as it is: a script can be in any of them. */
+function stringsIn(v: unknown): string[] {
+  if (typeof v === "string") return [v];
+  return v && typeof v === "object" ? Object.values(v).flatMap(stringsIn) : [];
+}
 
 /** Methods that would step around a check Helm makes elsewhere: files, downloads, pictures, page copies. */
 const CDP_BYPASS: Record<string, string> = {

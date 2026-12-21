@@ -13,7 +13,7 @@ export default defineConfig({
   build: {
     outDir: join(here, "dist"),
     emptyOutDir: false,
-    target: "chrome121",
+    target: ["chrome121", "firefox140"],
     assetsDir: "assets",
     rollupOptions: { input: { panel: join(here, "src/panel/panel.html") } },
     reportCompressedSize: false,

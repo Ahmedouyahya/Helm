@@ -10,7 +10,7 @@ const exec = (tool: string, args: Record<string, unknown> = {}, extra: Partial<P
 const lastActivity = () => store.activity[store.activity.length - 1];
 
 /** Content script that never satisfies browser_wait_for, so the call keeps polling until stopped. */
-const neverMet = () => fake.respond(async () => ({ ok: true, data: { met: false, why: "not yet" } }));
+const neverMet = () => fake.respond(async () => ({ ok: true, data: { met: -1, why: "not yet", alerts: [] } }));
 
 beforeEach(() => bg.reset());
 
@@ -50,6 +50,15 @@ describe("every call is visible in Activity", () => {
     control.setPaused(true);
     await expect(p).rejects.toMatchObject({ code: "PAUSED" });
     expect(lastActivity()?.summary).toBe("Stopped while waiting for #x");
+  });
+
+  it("does not keep typed text or flow values of a call that failed", async () => {
+    const t = bg.ownedTab();
+    fake.respond(async () => ({ ok: false, error: { code: "ELEMENT_NOT_FOUND", message: "gone" } }));
+    await expect(exec("browser_type", { tabId: t.id, label: "Password", text: "hunter2" })).rejects.toBeTruthy();
+    expect(JSON.stringify(lastActivity())).not.toContain("hunter2");
+    await expect(exec("browser_flow", { tabId: t.id, action: "run", name: "none", vars: { pw: "hunter2" } })).rejects.toBeTruthy();
+    expect(JSON.stringify(lastActivity())).not.toContain("hunter2");
   });
 
   it("redacts arguments the spec marks as private", async () => {
@@ -277,6 +286,14 @@ describe("takeover", () => {
     expect(store.meta(t.id).resumeNote).toBeFalsy();
     control.setTakeover(true);
     await expect(exec("browser_tabs")).rejects.toMatchObject({ code: "PAUSED", message: expect.stringContaining("taken over") });
+    control.handBack();
+    expect(store.meta(t.id).resumeNote).toBe(true);
+  });
+
+  it("adds the note on a tab of an allowed site too", () => {
+    const t = bg.fake.addTab({ url: "https://allowed.test/" });
+    store.meta(t.id).lease = { session: "s1", agent: "A", at: Date.now() };
+    control.setTakeover(true);
     control.handBack();
     expect(store.meta(t.id).resumeNote).toBe(true);
   });

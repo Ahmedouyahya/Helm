@@ -3,11 +3,14 @@ import type { PageSnapshot, SnapNode, SnapshotMode } from "@helm/shared/snapshot
 import {
   accName,
   clean,
+  contextOf,
+  controls,
   explicitRole,
   headingLevel,
   isCandidate,
   isSensitiveField,
   isVisible,
+  placeRef,
   refFor,
   resolve,
   roleOf,
@@ -149,6 +152,46 @@ export function attrsFor(el: Element, role: string, name: string): Record<string
   return a;
 }
 
+/** The server's answer for this document when it was an error (404, 500): such a page can look like any other. */
+export function httpError(): number | undefined {
+  const status = (performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined)?.responseStatus ?? 0;
+  return status >= 400 ? status : undefined;
+}
+
+/** Most elements given a context in one snapshot: a page with more has other problems. */
+const TOLD_APART_MAX = 200;
+
+/** Ten buttons called "Delete" look the same in a snapshot. Each of them says which row or card it is in. */
+function tellApart(nodes: SnapNode[], els: Map<number, Element>): void {
+  const groups = new Map<string, number[]>();
+  for (const i of els.keys()) {
+    const n = nodes[i] as SnapNode;
+    if (!n.name || n.role === "heading") continue;
+    const key = `${n.role} ${n.name}`;
+    const g = groups.get(key);
+    if (g) g.push(i);
+    else groups.set(key, [i]);
+  }
+  let told = 0;
+  for (const g of groups.values()) {
+    if (g.length < 2 || told >= TOLD_APART_MAX) continue;
+    // links to one place are one link
+    if (nodes[g[0] as number]?.role === "link" && new Set(g.map((i) => nodes[i]?.attrs?.href)).size === 1) continue;
+    const all = g.map((i) => els.get(i) as Element);
+    const where = all.map((el) => contextOf(el, all));
+    // the same words on all of them tell nothing apart
+    if (new Set(where).size < 2) continue;
+    g.forEach((i, k) => {
+      const n = nodes[i] as SnapNode;
+      if (where[k]) {
+        n.attrs = { ...n.attrs, in: where[k] };
+        if (n.ref) placeRef(n.ref, where[k]);
+      }
+      told++;
+    });
+  }
+}
+
 export function buildSnapshot(mode: SnapshotMode, scopeRef?: string): PageSnapshot {
   const t0 = performance.now();
   const root: Element | Document = scopeRef ? resolve({ ref: scopeRef }).el : document;
@@ -159,14 +202,23 @@ export function buildSnapshot(mode: SnapshotMode, scopeRef?: string): PageSnapsh
   // landmark depth for indentation in full mode
   const depthOf = new WeakMap<Element, number>();
   const seenText = new Set<string>();
+  /** the element behind each node that is a control or heading, by its place in `nodes` */
+  const els = new Map<number, Element>();
 
-  for (const el of walk(root)) {
+  const list = full ? walk(root) : controls(root);
+  for (let i = 0; i < list.length; i++) {
+    // full: the rest is only counted, all at once, so a page of any length takes the same time
+    if (nodes.length >= SNAPSHOT_CAP && !full && !Array.isArray(list)) {
+      truncated += list.length - i;
+      iframeCount = root.querySelectorAll("iframe,frame").length;
+      break;
+    }
+    const el = list[i] as Element;
     const tag = el.localName;
     if (tag === "script" || tag === "style" || tag === "noscript" || tag === "template" || (tag === "svg" && !isCandidate(el))) continue;
     if (tag === "iframe" || tag === "frame") iframeCount++;
-    const parent = el.parentElement;
-    const baseDepth = parent ? (depthOf.get(parent) ?? 0) : 0;
-    let depth = baseDepth;
+    const parent = full ? el.parentElement : null;
+    let depth = parent ? (depthOf.get(parent) ?? 0) : 0;
     const lm = full ? landmarkRole(el) : null;
     if (lm) {
       if (!isVisible(el)) continue;
@@ -183,20 +235,25 @@ export function buildSnapshot(mode: SnapshotMode, scopeRef?: string): PageSnapsh
       else truncated++;
       depth++;
     }
-    depthOf.set(el, depth);
+    if (full) depthOf.set(el, depth);
 
     const lvl = headingLevel(el);
     const cand = isCandidate(el);
-    const alert = !cand && (explicitRole(el) === "alert" || explicitRole(el) === "status" || el.getAttribute("aria-live") === "assertive");
+    const alert =
+      !cand &&
+      el.hasAttributes() &&
+      (explicitRole(el) === "alert" || explicitRole(el) === "status" || el.getAttribute("aria-live") === "assertive");
     if (cand || lvl) {
+      // past the cap elements are only counted, by the browser's own quick check
+      if (nodes.length >= SNAPSHOT_CAP) {
+        if (el.checkVisibility?.({ visibilityProperty: true }) ?? true) truncated++;
+        continue;
+      }
       if (!isVisible(el)) continue;
       const role = roleOf(el);
       const name = accName(el);
-      if (nodes.length >= SNAPSHOT_CAP) {
-        truncated++;
-        continue;
-      }
       const ref = refFor(el, role, name);
+      els.set(nodes.length, el);
       nodes.push({ ref, role, name, attrs: attrsFor(el, role, name), depth: full ? depth : undefined });
       continue;
     }
@@ -228,6 +285,7 @@ export function buildSnapshot(mode: SnapshotMode, scopeRef?: string): PageSnapsh
       else truncated++;
     }
   }
+  tellApart(nodes, els);
   const se = document.scrollingElement ?? document.documentElement;
   return {
     url: location.href,
@@ -238,5 +296,6 @@ export function buildSnapshot(mode: SnapshotMode, scopeRef?: string): PageSnapsh
     truncated,
     iframeCount,
     ms: Math.round(performance.now() - t0),
+    status: httpError(),
   };
 }

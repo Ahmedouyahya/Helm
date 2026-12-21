@@ -2,7 +2,7 @@ import { Activity as ActivityIcon, AppWindow, Gauge, MessageSquare, Route, Setti
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ActivityFeed } from "./components/Activity.tsx";
-import { Approvals, Header, Hero, OfflineBanner, PausedBanner, TabStrip, WatchBar } from "./components/Cockpit.tsx";
+import { Approvals, Header, Hero, OfflineBanner, PausedBanner, TabStrip, UpdateBanner, WatchBar } from "./components/Cockpit.tsx";
 import { FlowsView } from "./components/Flows.tsx";
 import { Inspector } from "./components/inspector/Inspector.tsx";
 import { Onboarding } from "./components/Onboarding.tsx";
@@ -32,6 +32,9 @@ export function App() {
   const setView = useStore((s) => s.setView);
   const hasActivity = useStore((s) => s.activity.length > 0);
   const eco = state?.settings.mode === "eco";
+  // once opened, the chat stays: a reply goes on, and stays stoppable, while the user looks at another view
+  const [chat, setChat] = useState(false);
+  if (view === "chat" && !chat) setChat(true);
   useEffect(() => {
     document.documentElement.classList.toggle("eco", eco);
   }, [eco]);
@@ -45,6 +48,7 @@ export function App() {
           <PausedBanner key="paused" />
           <OfflineBanner key="offline" />
         </AnimatePresence>
+        <UpdateBanner />
         <WatchBar />
         {onboarding && view === "activity" ? (
           <Onboarding />
@@ -55,10 +59,12 @@ export function App() {
             <Approvals />
             <main className="relative flex min-h-0 flex-1 flex-col">
               {view === "activity" && <ActivityFeed />}
-              {view === "chat" && (
-                <Suspense fallback={<div className="flex-1" />}>
-                  <ChatView />
-                </Suspense>
+              {chat && (
+                <div className={view === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+                  <Suspense fallback={<div className="flex-1" />}>
+                    <ChatView />
+                  </Suspense>
+                </div>
               )}
               {view === "flows" && <FlowsView />}
               {view === "tabs" && <TabsView />}
@@ -69,7 +75,7 @@ export function App() {
         )}
         {onboarding && view === "activity" && <Approvals />}
         <Tour />
-        <nav className="shrink-0 border-t hairline" aria-label="Views">
+        <nav className="shrink-0 border-t hairline" aria-label={t("nav.label")}>
           <div className="flex px-1.5 pt-1">
             {NAV.map((n) => (
               <button

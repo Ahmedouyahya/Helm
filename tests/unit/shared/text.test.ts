@@ -1,4 +1,4 @@
-import { capText, hostMatches, isRiskyLabel, normalizeText, shortUrl } from "@helm/shared";
+import { capText, formatBytes, hostMatches, isRiskyLabel, normalizeText, shortUrl } from "@helm/shared";
 import { describe, expect, it } from "vitest";
 
 describe("normalizeText", () => {
@@ -36,6 +36,14 @@ describe("isRiskyLabel", () => {
     for (const l of ["Place order", "Place your order", "Delete", "Buy now", "Pay", "Checkout", "Transfer", "Subscribe"])
       expect(isRiskyLabel(l), l).toBe(true);
   });
+  it("knows the words of the panel's other languages and a few more", () => {
+    for (const l of ["Payer 12 €", "Passer la commande", "Supprimer le compte", "S’abonner", "Pagar", "Realizar pedido", "Excluir conta"])
+      expect(isRiskyLabel(l), l).toBe(true);
+    for (const l of ["Jetzt kaufen", "Überweisen", "Löschen", "Acquista ora", "Elimina", "ادفع الآن", "حذف الحساب", "تأكيد الدفع", "شراء"])
+      expect(isRiskyLabel(l), l).toBe(true);
+    for (const l of ["Pays", "Payeur", "Rechercher", "Compras", "Zahlen", "Annuler", "Volver", "بحث", "حول", "إلغاء"])
+      expect(isRiskyLabel(l), l).toBe(false);
+  });
   it("does not flag ordinary uses of the same words", () => {
     for (const l of ["Search", "Payment history", "Order history", "Sort order", "Orders"]) expect(isRiskyLabel(l), l).toBe(false);
   });
@@ -47,5 +55,13 @@ describe("shortUrl", () => {
     expect(shortUrl("https://example.com/a?b=1")).toBe("example.com/a?b=1");
     expect(shortUrl(`https://e.com/${"x".repeat(100)}`, 20)).toHaveLength(20);
     expect(shortUrl("not a url")).toBe("not a url");
+  });
+});
+
+describe("formatBytes", () => {
+  it("picks a unit", () => {
+    expect(formatBytes(10)).toBe("10 B");
+    expect(formatBytes(2048)).toBe("2.0 KB");
+    expect(formatBytes(3 * 1024 * 1024)).toBe("3.0 MB");
   });
 });

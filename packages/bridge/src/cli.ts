@@ -6,6 +6,8 @@ export interface CliOptions {
   /** extension ids whose origin may connect: the pinned id plus HELM_EXTENSION_ID */
   allowedIds: string[];
   token?: string;
+  /** accept Helm in Firefox, whose origin cannot be pinned in advance (--firefox or HELM_FIREFOX=1) */
+  firefox: boolean;
   /** --print-config --opencode */
   shape?: "opencode";
 }
@@ -15,12 +17,14 @@ export function usage(): string {
 
 Usage: node packages/bridge/dist/index.js [options]
   --port <n>        WebSocket port on 127.0.0.1 (env HELM_PORT, default ${DEFAULT_PORT})
+  --firefox         Also accept Helm running in Firefox (env HELM_FIREFOX=1)
   --print-config    Print the MCP config entry (the mcpServers shape most clients read) and exit
-                    add --opencode for OpenCode's shape
+                    add --opencode for OpenCode's shape, --firefox for use with Firefox
   --version         Print version
   --help            This help
 
-Env: HELM_PORT, HELM_TOKEN (optional shared secret), HELM_EXTENSION_ID (extra allowed id, comma-separated),
+Env: HELM_PORT, HELM_TOKEN (optional shared secret), HELM_EXTENSION_ID (extra allowed id, comma-separated;
+     a Firefox install's UUID accepts just that install),
      HELM_LOG_LEVEL (debug|info|warn|error), HELM_AGENT_LABEL (label shown in the panel)`;
 }
 
@@ -57,12 +61,18 @@ export function parseCli(argv: readonly string[], env: Readonly<Record<string, s
     port,
     allowedIds: [EXTENSION_ID, ...extra],
     token: env.HELM_TOKEN || undefined,
+    firefox: argv.includes("--firefox") || env.HELM_FIREFOX === "1",
     ...(argv.includes("--opencode") ? { shape: "opencode" as const } : {}),
   };
 }
 
 /** The config entry --print-config prints: the common mcpServers shape, or OpenCode's. */
-export function configSnippet(entry: string, port: number, shape: "common" | "opencode" = "common"): Record<string, unknown> {
-  if (shape === "opencode") return { mcp: { servers: { helm: opencodeEntry(entry, port) } } };
-  return { mcpServers: { helm: commonEntry(entry, port) } };
+export function configSnippet(
+  entry: string,
+  port: number,
+  shape: "common" | "opencode" = "common",
+  firefox = false,
+): Record<string, unknown> {
+  if (shape === "opencode") return { mcp: { servers: { helm: opencodeEntry(entry, port, firefox) } } };
+  return { mcpServers: { helm: commonEntry(entry, port, firefox) } };
 }

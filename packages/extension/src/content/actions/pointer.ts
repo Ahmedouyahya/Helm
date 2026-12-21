@@ -1,14 +1,26 @@
 import { HelmError } from "@helm/shared/errors";
-import { accName, deepActiveElement, deepElementFromPoint, describe, resolve, roleOf, type TargetArgs } from "../dom.ts";
-import { type ActionResult, center, mouse } from "../input.ts";
+import { locateTarget } from "../await.ts";
+import {
+  accName,
+  deepActiveElement,
+  deepElementFromPoint,
+  describe,
+  resolve,
+  roleOf,
+  type Target,
+  type TargetArgs,
+  targetOf,
+} from "../dom.ts";
+import { type ActionResult, center, focusOn, mouse } from "../input.ts";
 import { overlay, reveal } from "../overlay.ts";
 import { waitIdle } from "../wait.ts";
+import { type Looked, look } from "./risk.ts";
 
 /** The element the last synthetic hover entered; the next hover leaves it first, as a real pointer would. */
 let hovered: Element | null = null;
 
 export async function hover(t: TargetArgs): Promise<ActionResult> {
-  const { el } = resolve(t);
+  const { el } = await locateTarget(t);
   await reveal(el);
   await overlay.point(el, "Hover");
   const { x, y } = center(el);
@@ -26,16 +38,16 @@ export async function hover(t: TargetArgs): Promise<ActionResult> {
   for (const n of entered) for (const type of ["pointerenter", "mouseenter"]) mouse(n, type, x, y, { bubbles: false, relatedTarget: prev });
   for (const type of ["pointermove", "mousemove"]) mouse(el, type, x, y);
   hovered = el;
-  await waitIdle(250, 1500);
-  return { summary: `Hovered ${describe(el)}` };
+  await waitIdle(200, 1500);
+  return { summary: `Hovered ${describe(el)}`, target: targetOf(el) };
 }
 
 export async function focus(t: TargetArgs): Promise<ActionResult> {
-  const { el } = resolve(t);
+  const { el } = await locateTarget(t);
   await reveal(el);
-  (el as HTMLElement).focus?.();
+  focusOn(el as HTMLElement);
   await overlay.point(el, "Focus");
-  return { summary: `Focused ${describe(el)}${deepActiveElement() === el ? "" : " (it may not be focusable)"}` };
+  return { summary: `Focused ${describe(el)}${deepActiveElement() === el ? "" : " (it may not be focusable)"}`, target: targetOf(el) };
 }
 
 export async function drag(a: { from: string; to?: string; toX?: number; toY?: number }): Promise<ActionResult> {
@@ -78,6 +90,13 @@ export async function drag(a: { from: string; to?: string; toX?: number; toY?: n
   return { summary: `Dragged ${describe(src)} to ${describe(dst)}` };
 }
 
+/** What an action is about to act on, asked before it does. Without a target it is the point, else the element with the focus. */
+export async function whatIs(t: TargetArgs & { x?: number; y?: number; sends?: boolean; types?: boolean }): Promise<Looked> {
+  if (t.ref || t.selector || t.label) return look((await locateTarget(t)).el, { ...t, aimed: true });
+  const at = t.x === undefined || t.y === undefined ? deepActiveElement() : deepElementFromPoint(t.x, t.y);
+  return at ? look(at, t) : { role: "", name: "", names: [], risky: [], control: "" };
+}
+
 /** For trusted input and element screenshots: scroll, highlight, return the viewport point. */
 /** Where an element is, for trusted (CDP) input and element screenshots. */
 export interface Located {
@@ -88,10 +107,12 @@ export interface Located {
   dpr: number;
   name: string;
   role: string;
+  /** set for an action, which is remembered by what it was aimed at */
+  target?: Target;
 }
 
 export async function locate(t: TargetArgs & { fx?: string; noScroll?: boolean; quiet?: boolean }): Promise<Located> {
-  const { el } = resolve(t);
+  const { el } = await locateTarget(t, true);
   if (!t.noScroll) await reveal(el);
   if (t.fx) await overlay.point(el, t.fx);
   const r = el.getBoundingClientRect();
@@ -101,6 +122,7 @@ export async function locate(t: TargetArgs & { fx?: string; noScroll?: boolean; 
     dpr: devicePixelRatio,
     name: accName(el),
     role: roleOf(el),
+    ...(t.fx ? { target: targetOf(el) } : {}),
   };
 }
 

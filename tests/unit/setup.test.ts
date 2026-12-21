@@ -1,7 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 import { opencodeEntry } from "@helm/shared";
 import { parse } from "jsonc-parser";
 import { describe, expect, it } from "vitest";
@@ -89,6 +92,71 @@ describe("setup script", () => {
     expect(cfg.mcp.servers.helm).toBeUndefined();
     expect(cfg.mcp.servers.other).toBeDefined();
     expect(readFileSync(file, "utf8")).toContain("// my precious comment");
+  });
+
+  it("--firefox tells the bridge to accept Firefox and explains how to load it", () => {
+    const bridge = join(import.meta.dirname, "../../packages/bridge/dist/index.js");
+    const file = join(tmp(), "opencode.jsonc");
+    const r = run(file, "--firefox");
+    expect(parse(readFileSync(file, "utf8")).mcp.servers.helm).toEqual(opencodeEntry(bridge, 8777, true));
+    expect(r.out).toContain("about:debugging#/runtime/this-firefox");
+    expect(r.out).toMatch(/dist-firefox\/manifest\.json/);
+    // set up again without it: back to Chromium only
+    run(file);
+    expect(parse(readFileSync(file, "utf8")).mcp.servers.helm).toEqual(opencodeEntry(bridge, 8777));
+    const claude = run(file, "--client", "claude-code", "--firefox", "--port", "8790", "--dry-run").out;
+    expect(claude).toContain("-e HELM_PORT=8790 -e HELM_FIREFOX=1");
+  });
+
+  it("quickstart --browser firefox sets up Firefox; an unknown browser is refused", () => {
+    const quick = join(import.meta.dirname, "../../scripts/quickstart.mjs");
+    const file = join(tmp(), "opencode.jsonc");
+    const go = (browser: string) =>
+      execFileSync(
+        process.execPath,
+        [quick, "--client", "opencode", "--config", file, "--no-build", "--no-open", "--no-wait", "--browser", browser],
+        { encoding: "utf8", stdio: "pipe", env: sealed() },
+      );
+    const out = go("firefox");
+    expect(parse(readFileSync(file, "utf8")).mcp.servers.helm.environment).toEqual({ HELM_FIREFOX: "1" });
+    expect(out).toContain("Load Temporary Add-on");
+    expect(out).not.toContain("Load unpacked");
+    expect(() => go("netscape")).toThrow(/unknown browser/);
+  });
+
+  it("quickstart explains the browser that was asked for even when it is not installed", () => {
+    const quick = join(import.meta.dirname, "../../scripts/quickstart.mjs");
+    const env = { ...sealed(), PATH: mkdtempSync(join(tmpdir(), "helm-empty-path-")) };
+    const out = execFileSync(process.execPath, [quick, "--client", "print", "--dry-run", "--browser", "firefox"], {
+      encoding: "utf8",
+      env,
+    });
+    expect(out).toContain("Load Temporary Add-on");
+    expect(out).toContain('"HELM_FIREFOX": "1"');
+  });
+
+  it("quickstart does not take another browser's connection for Firefox", async () => {
+    const quick = join(import.meta.dirname, "../../scripts/quickstart.mjs");
+    let health: object = {};
+    const server = createServer((_q, r) => r.end(JSON.stringify(health)));
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = String((server.address() as AddressInfo).port);
+    const go = async (browser: string) => {
+      const args = ["--client", "print", "--no-build", "--no-open", "--no-wait", "--browser", browser, "--port", port];
+      return (await promisify(execFile)(process.execPath, [quick, ...args], { env: sealed() })).stdout;
+    };
+    // a bridge from before Firefox support, held by a Chromium browser
+    health = { extension: true };
+    const old = await go("firefox");
+    expect(old).not.toContain("already loaded");
+    expect(old).toContain("does not accept Firefox");
+    health = { extension: true, browser: "Brave", firefox: true };
+    expect(await go("firefox")).not.toMatch(/already loaded|does not accept/);
+    expect(await go("brave")).toContain("already loaded");
+    health = { extension: true, browser: "Firefox", firefox: true };
+    expect(await go("firefox")).toContain("already loaded");
+    expect(await go("brave")).not.toContain("already loaded");
+    server.close();
   });
 
   it("dry run writes nothing", () => {

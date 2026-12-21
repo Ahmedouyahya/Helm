@@ -1,7 +1,7 @@
 /** Interaction. */
 import { z } from "zod";
 import { MAX_TOOL_TIMEOUT_MS, MAX_WAIT_MS } from "../constants.ts";
-import { pace, ref, requiredFor, snapshot, tabId, target, targetCheck, targetMsg, tool, trusted } from "./common.ts";
+import { pace, ref, requiredFor, snapshot, tabId, target, targetCheck, targetMsg, tool, trusted, until } from "./common.ts";
 
 const requiredText = requiredFor(["write"], "text");
 
@@ -10,7 +10,7 @@ export const inputTools = [
     name: "browser_click",
     title: "Click",
     description:
-      "Click an element (scrolls it into view first), wait for the page to settle, and return a fresh snapshot. Supports right/middle click, double click and modifier keys. x/y clicks viewport coordinates instead.",
+      "Click an element (scrolled into view first), wait for the page to settle, and report what changed. Right/middle click, double click and modifier keys work too; x/y clicks viewport coordinates instead. If the click opens a new tab, the result gives its tabId.",
     schema: z
       .object({
         ...target,
@@ -22,6 +22,7 @@ export const inputTools = [
         modifiers: z.array(z.enum(["Alt", "Control", "Meta", "Shift"])).optional(),
         trusted,
         pace,
+        until,
         snapshot: snapshot.optional(),
       })
       .refine((v) => targetCheck(v) || (v.x !== undefined && v.y !== undefined), {
@@ -36,7 +37,7 @@ export const inputTools = [
     schema: z
       .object({
         ...target,
-        text: z.string().optional().describe("Text to type."),
+        text: z.string().optional().describe("Text to type. Dates as YYYY-MM-DD, times as HH:MM, colors as #rrggbb, sliders as a number."),
         secret: z
           .string()
           .optional()
@@ -46,22 +47,56 @@ export const inputTools = [
         tabId: tabId.optional(),
         trusted,
         pace,
+        until,
         snapshot: snapshot.optional(),
       })
       .refine(targetCheck, targetMsg)
       .refine((v) => (v.text === undefined) !== (v.secret === undefined), { message: "Give exactly one of text or secret" }),
   }),
   tool({
+    name: "browser_fill",
+    title: "Fill a form",
+    description:
+      "Fill several fields in one call: text fields, dropdowns, checkboxes, radios, sliders, dates. Each field is named by label (the text next to it), ref or selector, and gets a value: text; the option for a dropdown (a list for several); true or false for a checkbox or switch. submit presses a button by its label afterwards, or Enter in the last field with true. Stops at the first field that does not take its value and says which. Much faster than one browser_type per field.",
+    schema: z.object({
+      fields: z
+        .array(
+          z
+            .object({
+              label: target.label,
+              ref: target.ref,
+              selector: target.selector,
+              near: target.near,
+              value: z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]).optional(),
+              secret: z.string().optional().describe("Name of a saved secret to type instead of value."),
+            })
+            .refine(targetCheck, targetMsg)
+            .refine((v) => (v.value === undefined) !== (v.secret === undefined), { message: "Give exactly one of value or secret" }),
+        )
+        .min(1)
+        .max(40),
+      submit: z
+        .union([z.boolean(), z.string()])
+        .optional()
+        .describe('Label of the button to press afterwards ("Save"), or true for Enter.'),
+      until,
+      tabId: tabId.optional(),
+      snapshot: snapshot.optional(),
+    }),
+    timeoutMs: MAX_TOOL_TIMEOUT_MS,
+  }),
+  tool({
     name: "browser_press",
     title: "Press keys",
     description:
-      'Press a key or chord on the focused element (or on ref). Examples: "Enter", "Escape", "Tab", "ArrowDown", "Control+a", "Meta+Shift+K".',
+      'Press a key or chord on the focused element, or on the one you name. Examples: "Enter", "Escape", "Tab", "ArrowDown", "Control+a", "Meta+Shift+K".',
     schema: z.object({
       key: z.string().min(1),
-      ref: ref.optional(),
+      ...target,
       repeat: z.number().int().min(1).max(50).optional(),
       tabId: tabId.optional(),
       trusted,
+      until,
       snapshot: snapshot.optional(),
     }),
   }),
@@ -69,12 +104,12 @@ export const inputTools = [
     name: "browser_scroll",
     title: "Scroll",
     description:
-      "Scroll the page or a scrollable element. Use to:'top'|'bottom', a direction + amount (px, default ~one screen), or ref alone to scroll that element into view.",
+      "Scroll the page or a scrollable element. Use to:'top'|'bottom', a direction + amount (px, default ~one screen), or name an element alone to scroll it into view.",
     schema: z.object({
       direction: z.enum(["up", "down", "left", "right"]).optional(),
       amount: z.number().optional(),
       to: z.enum(["top", "bottom"]).optional(),
-      ref: ref.optional(),
+      ...target,
       container: ref.optional().describe("Scroll inside this scrollable element instead of the page."),
       tabId: tabId.optional(),
       snapshot: snapshot.optional(),
@@ -91,7 +126,7 @@ export const inputTools = [
     title: "Select option",
     description: "Choose option(s) in a <select> by value or visible label.",
     schema: z
-      .object({ ...target, values: z.array(z.string()).min(1), tabId: tabId.optional(), snapshot: snapshot.optional() })
+      .object({ ...target, values: z.array(z.string()).min(1), tabId: tabId.optional(), until, snapshot: snapshot.optional() })
       .refine(targetCheck, targetMsg),
   }),
   tool({
@@ -128,7 +163,8 @@ export const inputTools = [
   tool({
     name: "browser_upload",
     title: "Upload files",
-    description: "Attach local files to a file input. Give absolute paths (read by the local bridge) or inline base64 files.",
+    description:
+      "Attach local files. The target may be the page's upload button, its file field (even a hidden one) or its drop area; Helm finds where the files go, and fails when the page took nothing. Give absolute paths (read by the local bridge) or inline base64 files.",
     schema: z
       .object({
         ...target,
@@ -144,16 +180,17 @@ export const inputTools = [
     name: "browser_download",
     title: "Downloads",
     description:
-      'Downloads: "list" recent, "wait" for the next (or a given id) to finish, "save" a URL to the Downloads folder (optional filename).',
+      'Files. After an action that downloads something, "wait" returns the finished file with its full path (also when it already finished). "save" fetches an address with the user\'s session, "list" shows recent downloads, "cancel" stops one of yours by id.',
     schema: z
       .object({
-        action: z.enum(["list", "wait", "save"]),
-        url: z.string().optional(),
-        filename: z.string().optional(),
+        action: z.enum(["list", "wait", "save", "cancel"]),
+        url: z.string().optional().describe("For save. An address starting with / belongs to the current page."),
+        filename: z.string().optional().describe("A name for the saved file, not a full path."),
         id: z.number().int().optional(),
         timeoutMs: z.number().int().min(100).max(MAX_WAIT_MS).optional(),
       })
-      .refine(...requiredFor(["save"], "url")),
+      .refine(...requiredFor(["save"], "url"))
+      .refine(...requiredFor(["cancel"], "id")),
     timeoutMs: MAX_TOOL_TIMEOUT_MS,
   }),
 ] as const;

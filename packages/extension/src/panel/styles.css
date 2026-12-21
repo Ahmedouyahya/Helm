@@ -128,7 +128,8 @@ input[data-plain]:focus-visible {
 .live-edge::before {
   content: "";
   position: absolute;
-  inset: 0 auto 0 0;
+  inset-block: 0;
+  inset-inline-start: 0;
   width: 2px;
   border-radius: inherit;
   background: var(--accent);
@@ -208,4 +209,10 @@ input[data-plain]:focus-visible {
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* Page text, step names and paths keep their own direction (quotes and full stops where they belong) and still
+   line up with the panel around them. */
+[dir="rtl"] :is([dir="auto"], [dir="ltr"]) {
+  text-align: right;
 }

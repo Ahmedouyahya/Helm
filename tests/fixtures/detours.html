@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Detours</title>
+<h1>Files that take a detour</h1>
+<p><button id="framed">Save from the frame</button> <a id="hop" href="/hop.html">Mirror</a> <button id="convert">Convert a file</button></p>
+<input type="file" id="input" hidden>
+<iframe id="frame" title="Viewer"></iframe>
+<script>
+  // the same server under another name is another site
+  const other = `http://localhost:${location.port}`;
+  if (new URLSearchParams(location.search).has("inner")) {
+    document.body.innerHTML = "<p>Inside the viewer</p>";
+    onmessage = () => {
+      const a = document.createElement("a");
+      a.href = "/download.txt";
+      a.download = "";
+      a.click();
+    };
+  } else {
+    frame.src = `${other}/detours.html?inner`;
+    hop.href = `${other}/hop.html`;
+    framed.onclick = () => frame.contentWindow.postMessage(1, "*");
+    convert.onclick = () => input.click();
+    input.onchange = () =>
+      setTimeout(() => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob(["pdf"]));
+        a.download = "converted.pdf";
+        a.click();
+      }, 200);
+  }
+</script>

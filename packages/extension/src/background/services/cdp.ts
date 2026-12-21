@@ -1,4 +1,5 @@
 import { HelmError } from "@helm/shared";
+import { deepSupported, NO_DEEP, NO_DEEP_HINT } from "../core/firefox.ts";
 
 /**
  * chrome.debugger, one session per tab.
@@ -35,7 +36,7 @@ export function attach(tabId: number): Promise<void> {
 }
 
 async function doAttach(tabId: number): Promise<void> {
-  if (!chrome.debugger) throw new HelmError("UNSUPPORTED", "The debugger API is unavailable in this browser.");
+  if (!deepSupported()) throw new HelmError("UNSUPPORTED", NO_DEEP, NO_DEEP_HINT);
   try {
     await chrome.debugger.attach({ tabId }, "1.3");
   } catch (e) {

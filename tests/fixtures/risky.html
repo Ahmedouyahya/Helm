@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Risky</title>
+<h1>Risky</h1>
+<p><button id="trash" aria-label="Delete draft"><svg id="icon" width="24" height="24"><rect width="24" height="24"></rect></svg></button></p>
+<p><button id="safe">Refresh</button></p>
+<form id="pay"><label>Card holder <input id="holder"></label> <button>Pay now</button></form>
+<p style="position: relative"><button id="next">Next step</button><button id="cover" style="position: absolute; left: 0; top: 0; width: 200px; height: 100%; opacity: 0.01">Delete all</button></p>
+<p><input id="jump" aria-label="Coupon"></p>
+<form id="away"><label>Amount <input id="amount"></label></form><button form="away" aria-label="Transfer"><span id="arrow" role="img" aria-label="Arrow">&gt;</span></button>
+<p style="position: relative"><button id="lure">Read more</button><button id="late" style="display: none; position: absolute; left: 0; top: 0; width: 200px; height: 100%">Buy now</button></p>
+<p><span style="cursor: pointer" id="wire">Transfer <svg id="dot" width="16" height="16"><rect width="16" height="16"></rect></svg></span></p>
+<p><button id="fr">Supprimer le compte</button></p>
+<form id="sum"><label>Sum <input id="much"></label> <button id="go">Next</button></form>
+<p id="out">nothing</p>
+<iframe id="frame" title="Other site" width="400" height="160"></iframe>
+<script>
+  const did = (what) => (document.getElementById("out").textContent += ` ${what}`);
+  trash.onclick = () => did("trash");
+  safe.onclick = () => did("safe");
+  pay.onsubmit = (e) => {
+    e.preventDefault();
+    did("pay");
+  };
+  fr.onclick = () => did("fr");
+  much.oninput = () => (go.textContent = `Pay ${much.value}`);
+  sum.onsubmit = (e) => {
+    e.preventDefault();
+    did("sum");
+  };
+  lure.onmousemove = () => (late.style.display = "block");
+  late.onclick = () => did("late");
+  wire.addEventListener("click", () => did("wire"));
+  next.onclick = () => did("next");
+  cover.onclick = () => did("cover");
+  jump.onfocus = () => trash.focus();
+  away.onsubmit = (e) => {
+    e.preventDefault();
+    did("away");
+  };
+  onmessage = (e) => did(e.data);
+  frame.src = `${new URLSearchParams(location.search).get("other") ?? ""}/risky-frame.html`;
+</script>

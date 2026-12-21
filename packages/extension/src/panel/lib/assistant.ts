@@ -31,6 +31,7 @@ export const CHAT_TOOLS = [
   "browser_extract",
   "browser_click",
   "browser_type",
+  "browser_fill",
   "browser_select",
   "browser_press",
   "browser_scroll",

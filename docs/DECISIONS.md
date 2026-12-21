@@ -32,7 +32,7 @@ Short records of the calls made while building Helm. The design document is in `
 
 ## D5 - Sensitive sites and risky actions are guardrails, not gates
 
-**Chosen:** a default sensitive list (PayPal, banks, password managers, Google account) forces one extra approval per tab even in Helm tabs. Optional risky-text confirmation (Pay/Buy/Transfer/Delete) is off by default. Site grants are per origin, persisted, revocable.
+**Chosen:** a default sensitive list (PayPal, banks, password managers, Google account) forces one extra approval per tab even in Helm tabs. Optional risky-text confirmation (Pay/Buy/Transfer/Delete) is off by default. When it is on, what cannot be looked at (a point on a frame, a script that seems to click) is asked about too, and what is there is checked again at the moment of each press. A script written to hide a click still gets through; Helm guard looks at scripts. Site grants are per origin, persisted, revocable.
 
 **Why:** the user asked for speed. Banking and password managers are where a mistake is expensive; shopping is not. The list is editable.
 
@@ -124,7 +124,7 @@ Short records of the calls made while building Helm. The design document is in `
 
 **Why:** content scripts cannot use ESM imports, and the panel benefits from React/Tailwind HMR. The split keeps both simple; no extension framework magic.
 
-## D20 - Chromium only for v1
+## D20 - Chromium only for v1 (superseded by D44)
 
 **Chosen:** MV3, `chrome.*`, Brave/Chrome/Edge. No Firefox build.
 
@@ -276,3 +276,86 @@ Short records of the calls made while building Helm. The design document is in `
 
 **Why:** the peer used to send the token itself in a header to whatever held the port, and trusted whatever answered. A crashed primary leaves its token file behind, and any process that took the port next would have received the token and could have answered calls. A challenge in both directions costs one round trip and makes holding the port worth nothing without the file.
 
+## D44 - Firefox is supported without deep mode, and the bridge accepts it only when told to
+
+**Chosen:** one bundle with two manifests (`dist`, `dist-firefox`). Differences are asked by feature in `core/firefox.ts`, and a tool that needs the debugger is refused in `decide()` with `UNSUPPORTED` before anyone is asked. Screenshots use Firefox's `tabs.captureTab`. The bridge refuses Firefox origins unless started with `HELM_FIREFOX=1`; `HELM_EXTENSION_ID=<uuid>` pins one install. `/health` says whether Firefox is accepted, so the panel can tell the user what to run.
+
+**Why:** only deep mode depends on `chrome.debugger`; the other tools work on APIs both browsers have. Two code bases would drift, and hiding the missing tools would leave the agent guessing. Firefox makes up a new origin for each install, so accepting it means trusting every extension in that Firefox; people who use only Chromium should not get that weaker check by default.
+
+**Cost:** Firefox does not say why a message to a page failed (a missing content script and a page that left read the same) and never answers when the page went into its back/forward cache. `services/page.ts` therefore pings before each message there and gives up when the tab commits a new page.
+
+## D45 - Helm does for a page what the browser refuses after a synthetic click
+
+**Chosen:** when a page asks for a new tab or a clipboard write during an agent action and the browser refuses because the click was not real, the worker does it (`services/effects.ts`). The tab opens in the background and belongs to the agent; the result names it, or quotes the copied text.
+
+**Why:** "Copy" buttons and links to a new tab are everywhere, and both failed silently: the agent was told the page did not change. Reporting the refusal would have been safer but would leave the agent stuck, and it can already open tabs and write the clipboard with its own tools. Doing the same for links in both browsers also avoids Chromium's habit of bringing the new tab to the front.
+
+**Cost:** a page can forge the request, so the limits are those of a click (a running action on that tab, one tab, web addresses). `window.open` still returns `null` to the page, and the new tab has no opener or referrer.
+
+## D46 - Two seconds after the document is parsed, a page counts as loaded
+
+**Chosen:** `LOAD_GRACE_MS` ends the wait for a page whose document is there but whose files are not all in. The result says some are still loading.
+
+**Why:** the browser's own "complete" waits for every image and tracker, and one that stalls held each call for up to its whole limit. Returning at the parse itself would hand back empty shells of pages drawn by late scripts; two seconds covers most of those, and `browser_wait_for` covers the rest.
+
+## D47 - Agent tabs end by themselves; the user's are given back
+
+**Chosen:** `services/agent-tabs.ts` owns a tab's life. Tabs an agent opened close after a time without use (30 minutes unless changed); tabs it was lent are released instead. A tab counts as used when a call touches it, when the user has it in front, or when something in it is running, playing, pinned or watched. Closed tabs can be reopened from the panel, and a call that still names one is told what it showed.
+
+**Why:** agents rarely clean up, and the user should not have to. Asking the agent to close its tabs (the tool, a reminder from the sixth tab, a limit) covers the good case; the timer covers crashed and forgetful ones. The end of the MCP session was not used as the signal: people close the terminal and still want the page.
+
+**Cost:** a page left half filled in by an agent is lost after that time. Reopen brings back the address, not always the form.
+
+## D48 - Uploads follow the page's own button, and only say what they checked
+
+**Chosen:** `browser_upload` finds the field the page itself would open: the target, its label or contents, a visible field next to it, else it clicks and catches the file chooser (`content/chooser.ts`). Without a field it drops, and only if the page accepts the drag. Otherwise it fails.
+
+**Why:** almost no page shows its file field, and the old fallback reported a drop nobody received.
+
+**Cost:** the click has whatever effect the page gives it. Submit buttons are never clicked for this.
+
+## D49 - Repeated downloads are allowed per site while an agent acts there
+
+**Chosen:** the `contentSettings` permission in Chromium, set for the site of a running action and removed about ten seconds after it.
+
+**Why:** without a real click Chromium starts one download per page and asks about the next in a bubble on a background tab. Fetching files again from the extension would miss forms that post, one-time links and files the page made itself.
+
+**Cost:** one more permission. A site the user blocked stays blocked, and nothing is set while downloads are off.
+
+## D50 - A page is ready when its code is, not when its pictures are
+
+**Chosen:** `CODE_GRACE_MS` (0.4 s after the document is parsed) and every script and stylesheet arrived, as seen by the document (`codeLoaded()`) and by the worker (`codeArrived()`). D46 stays as the limit for pages whose code never arrives.
+
+**Why:** on the real sites measured, "complete" came 0.5 to 3 seconds after the page could be read and used, for pictures the agent never looks at.
+
+**Cost:** a page that sets itself up only in its `load` event may miss a click in that gap. Screenshots wait for the pictures themselves, up to the limit of D46.
+
+## D51 - Helm keeps the time for hidden pages while an agent acts
+
+**Chosen:** the page hook runs animation frames, idle callbacks and timers of up to a second on ticks from the worker, in hidden tabs only, for three seconds after an agent action.
+
+**Why:** agent tabs are hidden by default. A site that draws its next view in an animation frame never drew it, and the agent got the new address with the old page. Showing the tab would work, and take the screen from the user.
+
+**Cost:** a page with an animation loop uses some processor time during those seconds, at about 30 frames a second. Tabs the agent may not use have no hook, and nothing runs in the others unless an agent acts there.
+
+## D52 - A name several elements share is not enough to act on
+
+**Chosen:** a label that matches several elements acts on the best match only when the action is harmless. For names such as "Delete" or "Pay" the call is refused with the text around each match, and `near` picks one. Flows store that text with the step.
+
+**Why:** a flow recorded on the third row deleted the first. A wrong guess here cannot be taken back, and the refusal costs one short call.
+
+## D53 - The page says when something changed
+
+**Chosen:** waits run in the page on a MutationObserver, with several conditions at once, and end early on an error the page announces to screen readers (`role=alert`). The worker only starts the wait again after a navigation.
+
+**Why:** polling from the worker was slow in background tabs and told the agent only "yes" or "timeout". Most failed waits were waits for a success message on a page that already showed the error.
+
+**Cost:** an alert that has nothing to do with the task can end a wait. It is reported once, and the hint says to call again.
+
+## D54 - Updates run in the bridge, on the user's clone
+
+**Chosen:** the extension asks the bridge to run `scripts/update.mjs` in the folder the bridge was started from. The request carries no arguments: the source is the clone's own upstream, only fast-forward, and never over local changes. A failed install or build goes back to the previous commit. Looking once a day and installing without a click are settings, both off by default. D33 stands for everybody who does not turn them on.
+
+**Why:** updating took a terminal, a rebuild and a reload, so people did not. The extension still never downloads or runs new code itself.
+
+**Cost:** an agent can start the update. It could already run the same command in a shell, and the call shows in Activity.

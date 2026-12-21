@@ -1,4 +1,5 @@
 import type { TabView } from "../../../common/types.ts";
+import { t as tr } from "../../i18n/index.ts";
 import { useStore } from "../../store.ts";
 
 /**
@@ -33,7 +34,7 @@ export function InspectTabPicker() {
   if (options.length < 2) return null;
   return (
     <label className="flex items-center gap-2 px-3 pt-2 text-[11.5px] text-muted">
-      <span className="shrink-0">Inspecting</span>
+      <span className="shrink-0">{tr("insp.inspecting")}</span>
       <select
         value={tabId ?? ""}
         onChange={(e) => useStore.setState({ inspectTab: Number(e.target.value) })}
@@ -42,7 +43,7 @@ export function InspectTabPicker() {
         {options.map((t) => (
           <option key={t.id} value={t.id}>
             {t.title}
-            {t.owned ? " (Helm tab)" : t.active ? " (active)" : ""}
+            {t.owned ? ` ${tr("insp.helmTab")}` : t.active ? ` ${tr("insp.active")}` : ""}
           </option>
         ))}
       </select>

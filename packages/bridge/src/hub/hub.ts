@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
+  acceptsFirefox,
   type ExtToBridge,
   extensionOrigin,
   HelmError,
@@ -22,6 +23,7 @@ import {
 } from "@helm/shared";
 import { WebSocket } from "ws";
 import { log } from "../log.ts";
+import { runUpdate } from "../update.ts";
 import { SocketLink } from "./link.ts";
 import { PendingCalls } from "./pending.ts";
 import { PeerRelay } from "./relay.ts";
@@ -50,6 +52,8 @@ export interface HubOptions {
   allowedIds: string[];
   /** optional shared secret the extension must present (?token=) */
   token?: string;
+  /** accept any Firefox extension origin: Firefox makes it up per install, so it cannot be pinned in advance */
+  firefox?: boolean;
   /** how long a call waits for the extension to (re)connect before NOT_CONNECTED */
   connectGraceMs?: number;
   /** token file directory (tests) */
@@ -92,7 +96,12 @@ export class Hub extends EventEmitter implements ToolCaller {
   private listening: Listening | null = null;
   private ext: SocketLink | null = null;
   private upstream: SocketLink | null = null;
-  private readonly peers = new Set<SocketLink>();
+  /** the peer bridges, and the sessions each speaks for; null until it has said so */
+  private readonly peers = new Map<SocketLink, Set<string> | null>();
+  /** the sessions this process speaks for: one, unless somebody embeds the hub */
+  private readonly own = new Set<string>();
+  /** the last list the extension was sent */
+  private told = "";
   private readonly pending = new PendingCalls();
   private readonly relay = new PeerRelay();
   private readonly secret = randomBytes(24).toString("hex");
@@ -102,6 +111,7 @@ export class Hub extends EventEmitter implements ToolCaller {
   constructor(opts: HubOptions) {
     super();
     this.opts = {
+      firefox: false,
       runtimeDir: opts.runtimeDir ?? privateRuntimeDir(),
       host: HOST,
       connectGraceMs: CONNECT_GRACE_MS,
@@ -145,7 +155,7 @@ export class Hub extends EventEmitter implements ToolCaller {
     this.pending.failAll(() => new HelmError("NOT_CONNECTED", "The bridge is shutting down."));
     this.relay.extensionLost("The shared Helm bridge is shutting down; retry.");
     this.upstream?.close(1000, "bridge stopping");
-    for (const p of this.peers) p.close(CloseCode.stopping, "bridge stopping");
+    for (const p of this.peers.keys()) p.close(CloseCode.stopping, "bridge stopping");
     this.ext?.close(CloseCode.stopping, "bridge stopping");
     this.upstream = null;
     this.ext = null;
@@ -166,6 +176,10 @@ export class Hub extends EventEmitter implements ToolCaller {
     const link = await this.linkForCall();
     // the link may have closed (or the hub stopped) while we waited: its close handler has already run
     if (this.closing || !link.open) throw new HelmError("NOT_CONNECTED", "The connection to the browser closed; retry.");
+    if (session && !this.own.has(session.id)) {
+      this.own.add(session.id);
+      this.tellSessions();
+    }
     const id = randomUUID();
     const result = this.pending.add(id, tool, link, timeoutMs, () => link.send({ type: "cancel", id }));
     try {
@@ -212,6 +226,25 @@ export class Hub extends EventEmitter implements ToolCaller {
     );
   }
 
+  /**
+   * The extension keeps a watch for the session that started it, so it has to know who is there. Only the primary
+   * knows all of them; a peer tells it about its own.
+   */
+  private tellSessions(): void {
+    if (this.mode === "peer") {
+      this.upstream?.send({ type: "sessions", ids: [...this.own], sure: true });
+      return;
+    }
+    const link = this.liveExt();
+    if (!link) return;
+    const ids = [...new Set([...this.own, ...[...this.peers.values()].flatMap((s) => [...(s ?? [])])])].sort();
+    const sure = [...this.peers.values()].every((s) => s !== null);
+    const list = JSON.stringify([ids, sure]);
+    if (list === this.told) return;
+    this.told = list;
+    link.send({ type: "sessions", ids, sure });
+  }
+
   private onResult(frame: ResultFrame): void {
     if (this.relay.settle(frame)) return;
     const s = this.pending.settle(frame);
@@ -226,14 +259,14 @@ export class Hub extends EventEmitter implements ToolCaller {
       upgrade: (req, socket) => this.onUpgrade(req, socket),
     });
     this.writeTokenFile();
-    log.info(`listening on ws://${this.opts.host}:${this.opts.port}`, { allowed: this.opts.allowedIds });
+    log.info(`listening on ws://${this.opts.host}:${this.opts.port}`, { allowed: this.opts.allowedIds, firefox: this.opts.firefox });
     this.setMode("primary");
   }
 
   /** A minimal health endpoint for the extension's pre-connect probe and for humans. */
   private onHttp(req: IncomingMessage, res: ServerResponse): void {
     const origin = req.headers.origin;
-    if (origin && !isAllowedExtensionOrigin(origin, this.opts.allowedIds)) {
+    if (origin && !isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox)) {
       res.writeHead(403).end();
       return;
     }
@@ -244,15 +277,28 @@ export class Hub extends EventEmitter implements ToolCaller {
     const headers: Record<string, string> = { "content-type": "application/json", "cache-control": "no-store" };
     if (origin) headers["access-control-allow-origin"] = origin;
     res.writeHead(200, headers);
-    res.end(JSON.stringify({ name: "helm-bridge", version: VERSION, protocol: PROTOCOL_VERSION, extension: this.connected }));
+    res.end(
+      JSON.stringify({
+        name: "helm-bridge",
+        version: VERSION,
+        protocol: PROTOCOL_VERSION,
+        extension: this.connected,
+        browser: this.connected ? this.extension?.browser.name : undefined,
+        firefox: acceptsFirefox(this.opts.allowedIds, this.opts.firefox),
+      }),
+    );
   }
 
   private onUpgrade(req: IncomingMessage, socket: Duplex): ((ws: WebSocket) => void) | null {
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
     if (url.pathname === "/ext") {
-      if (!isAllowedExtensionOrigin(origin, this.opts.allowedIds))
-        return refuse(socket, 403, `origin ${origin ?? "(none)"} is not ${this.opts.allowedIds.map(extensionOrigin).join(", ")}`);
+      if (!isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox))
+        return refuse(
+          socket,
+          403,
+          `origin ${origin ?? "(none)"} is not ${this.opts.allowedIds.map(extensionOrigin).join(", ")}${origin?.startsWith("moz-extension:") ? " (start the bridge with HELM_FIREFOX=1 to accept Firefox)" : ""}`,
+        );
       if (this.opts.token && !safeEqual(url.searchParams.get("token") ?? "", this.opts.token)) return refuse(socket, 403, "bad HELM_TOKEN");
       return (ws) => this.onExtension(ws);
     }
@@ -285,6 +331,7 @@ export class Hub extends EventEmitter implements ToolCaller {
       if (!helloed) return;
       if (frame.type === "ping") link.send({ type: "pong", t: frame.t });
       else if (frame.type === "result") this.onResult(frame);
+      else if (frame.type === "update") void this.update(link, frame.id);
     });
     ws.on("close", () => {
       clearTimeout(helloTimer);
@@ -296,6 +343,13 @@ export class Hub extends EventEmitter implements ToolCaller {
       this.emit("extension", false);
     });
     ws.on("error", (e) => log.debug("extension socket error", { error: String(e) }));
+  }
+
+  /** The user (or their agent) asked in the browser for the newest Helm. */
+  private async update(link: SocketLink, id: string): Promise<void> {
+    link.send({ type: "updateState", id, state: "running", text: "" });
+    const r = await runUpdate().catch((e) => ({ ok: false, text: String((e as Error).message ?? e) }));
+    link.send({ type: "updateState", id, state: r.ok ? "done" : "failed", text: r.text });
   }
 
   private acceptExtension(link: SocketLink, hello: Extract<ExtToBridge, { type: "hello" }>): boolean {
@@ -314,6 +368,8 @@ export class Hub extends EventEmitter implements ToolCaller {
       previous.close(CloseCode.replaced, "replaced");
     }
     link.send({ type: "welcome", protocol: PROTOCOL_VERSION, serverVersion: VERSION });
+    this.told = "";
+    this.tellSessions();
     link.startHeartbeat();
     log.info("extension connected", { browser: `${hello.browser.name} ${hello.browser.version}` });
     this.emit("extension", true);
@@ -351,7 +407,8 @@ export class Hub extends EventEmitter implements ToolCaller {
         }
         authed = true;
         clearTimeout(timer);
-        this.peers.add(link);
+        this.peers.set(link, null);
+        this.tellSessions();
         log.info("peer bridge attached", { peers: this.peers.size });
         return;
       }
@@ -359,7 +416,11 @@ export class Hub extends EventEmitter implements ToolCaller {
       if (f.type === "auth") return;
       if (f.type === "ping") link.send({ type: "pong", t: f.t });
       else if (f.type === "cancel") this.relay.cancel(link, f.id, this.liveExt());
-      else if (f.type === "call") {
+      else if (f.type === "sessions") {
+        this.peers.set(link, new Set(f.ids));
+        this.tellSessions();
+      } else if (f.type === "call") {
+        // a peer from before this list says it with its calls, but never all of it: `sure` stays false
         // give a reconnecting extension the same grace our own calls get
         void this.waitForConnection(this.opts.connectGraceMs).then(() => {
           if (link.open) this.relay.forward(link, f, this.liveExt());
@@ -370,6 +431,7 @@ export class Hub extends EventEmitter implements ToolCaller {
       clearTimeout(timer);
       if (!this.peers.delete(link)) return;
       this.relay.peerClosed(link, this.liveExt());
+      this.tellSessions();
     });
     ws.on("error", () => {});
   }
@@ -431,6 +493,7 @@ export class Hub extends EventEmitter implements ToolCaller {
     ws.on("error", () => {});
     log.info(`another session owns port ${this.opts.port}; sharing its extension link`);
     this.setMode("peer");
+    this.tellSessions();
   }
 
   /** The primary bridge exited: try to take over the port, else re-attach to whoever did. */

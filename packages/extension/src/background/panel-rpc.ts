@@ -1,20 +1,37 @@
-import { formatError, HelmError, toErrorShape } from "@helm/shared";
-import type { PanelCmd, PanelRequest, PanelRequestOf, PanelResponses } from "../common/types.ts";
+import { formatError, HelmError, pageKey, toErrorShape } from "@helm/shared";
+import type { PanelCmd, PanelRequest, PanelRequestOf, PanelResponses, Settings } from "../common/types.ts";
 import { handBack, revokeOrigin, revokeTab, setPaused, setTakeover } from "./control.ts";
 import { reconnect } from "./core/bridge-link.ts";
-import { siteOf, store } from "./core/store.ts";
-import { cancelCall, execute } from "./executor/index.ts";
+import { OPEN_LOAD_TIMEOUT_MS } from "./core/config.ts";
+import { originOf, siteOf, store } from "./core/store.ts";
+import { abortTab, cancelCall, execute } from "./executor/index.ts";
+import { closeTabs, giveBack, groupTab, openTab, own, reopen } from "./services/agent-tabs.ts";
 import { decide } from "./services/approvals.ts";
 import { consoleEntries } from "./services/console.ts";
 import { disableDeep, enableDeep } from "./services/deep/lifecycle.ts";
-import { addHandStep, cancelRun, deleteFlow, flowsReady, listFlows, startRecording, stopRecording } from "./services/flows.ts";
+import { cancelDownload, cleanFolder, syncFolder } from "./services/downloads.ts";
+import {
+  addHandStep,
+  cancelRun,
+  deleteFlow,
+  editFlow,
+  flowsReady,
+  listFlows,
+  pausedRun,
+  recordedTabs,
+  recordingTabs,
+  shownRecording,
+  startRecording,
+  stopRecording,
+  undoStep,
+} from "./services/flows.ts";
 import { testReviewer } from "./services/guard.ts";
-import { forget, listSites, siteMap } from "./services/memory.ts";
+import { editMemory, forget, listSites, siteMap } from "./services/memory.ts";
 import { clearLog, entries, startCapture, stopCapture } from "./services/network.ts";
-import { send, sendStable, snapshotText } from "./services/page.ts";
+import { childFrames, send, sendStable, snapshotText, waitForLoad } from "./services/page.ts";
 import { deleteSecret, listSecrets, saveSecret } from "./services/secrets.ts";
 import { injectHooks, pushOverlay, syncOverlays } from "./services/tabs.ts";
-import { checkUpdate, reloadSoon } from "./services/update.ts";
+import { checkUpdate, installUpdate, reloadSoon } from "./services/update.ts";
 
 /** The user, when they run a flow from the panel. */
 const YOU = { id: "panel", label: "You" };
@@ -45,6 +62,36 @@ const answerNull =
     return null;
   };
 
+/**
+ * Run a flow call as the user. Pressing Run is their yes for this tab, for as long as the call lasts: a tab
+ * Helm had no access to is given back when the flow ends or pauses, so no agent finds it open.
+ */
+async function asYou(tabId: number, args: Record<string, unknown>): Promise<string> {
+  const lent = !store.isGranted(tabId, (await chrome.tabs.get(tabId)).url);
+  if (lent) {
+    own(tabId, { agent: YOU.label, session: YOU }).owned = false;
+    store.meta(tabId).grantOnce = true;
+    await injectHooks(tabId).catch(() => {});
+  }
+  try {
+    return (await execute("browser_flow", args, { id: crypto.randomUUID(), session: YOU })).text;
+  } finally {
+    if (lent) await giveBack(tabId);
+  }
+}
+
+/** Turn the recorder of the user's own steps on or off in a tab and the frames on its page. */
+async function recorder(tabId: number, on: boolean): Promise<void> {
+  if (tabId < 0) return;
+  const frames = await childFrames(tabId);
+  await Promise.all([{ frameId: 0 }, ...frames].map((f) => send(tabId, f.frameId, "record", { on }, 3000).catch(() => {})));
+}
+
+/** The extension was reloaded in the middle of a recording: listen again in the pages it runs on. */
+export async function rearmRecorders(): Promise<void> {
+  await Promise.all((await recordingTabs()).map((id) => recorder(id, true)));
+}
+
 const handlers: Handlers = {
   pause: answerNull(() => setPaused(true)),
   resume: answerNull(() => setPaused(false)),
@@ -65,7 +112,9 @@ const handlers: Handlers = {
         throw new HelmError("INVALID_ARGS", "The reviewer endpoint must be an http(s) URL.");
       }
     }
-    Object.assign(store.settings, r.patch);
+    const patch = checkedSettings(r.patch);
+    Object.assign(store.settings, patch);
+    if (patch.downloadFolder !== undefined) syncFolder();
     store.changed();
     await store.persist();
     if (portChanged || tokenChanged) {
@@ -104,16 +153,50 @@ const handlers: Handlers = {
     return null;
   },
   async closeTab(r) {
-    await chrome.tabs.remove(r.tabId);
+    // the user's own click: remembered like the rest, so a slip can be undone
+    await closeTabs([r.tabId], "user");
+    return null;
+  },
+  keepTab(r) {
+    const m = store.meta(r.tabId);
+    m.keep = r.keep || undefined;
+    m.seen = Date.now();
+    store.changed();
+    return null;
+  },
+  /** Close what agents opened (one agent's, or all) and take back what they were allowed on. */
+  async closeAgentTabs(r) {
+    const theirs = [...store.tabs].filter(([, m]) => !r.agent || (m.lease?.agent ?? m.agent) === r.agent);
+    for (const [id, m] of theirs) if (m.grantOnce && !m.owned) await revokeTab(id);
+    const own = theirs.filter(([, m]) => m.owned && !m.keep).map(([id]) => id);
+    for (const id of own) abortTab(id, new HelmError("NEED_GRANT", `The user closed tab ${id}.`));
+    return (await closeTabs(own, "user")).length;
+  },
+  async reopenTab(r) {
+    await reopen(r.id);
+    return null;
+  },
+  async showDownload(r) {
+    const [item] = await chrome.downloads.search({ id: r.id });
+    if (!item?.exists) throw new HelmError("INVALID_ARGS", "The file is no longer there. It was moved or deleted.");
+    chrome.downloads.show(r.id);
+    return null;
+  },
+  async cancelDownload(r) {
+    await cancelDownload(r.id);
+    return null;
+  },
+  clearDownloads() {
+    store.downloads = store.downloads.filter((d) => d.state === "running" || d.state === "asking");
+    store.changed();
     return null;
   },
   async newTab(r) {
     const t = await chrome.tabs.create({ url: r.url ?? "about:blank" });
     if (t.id === undefined) return null;
-    const m = store.meta(t.id);
-    m.owned = true;
-    m.lastUsed = Date.now();
-    store.changed();
+    // the user made it for the agent: it stays until they close it
+    own(t.id, {}).keep = true;
+    void groupTab(t.id, t.windowId, {});
     return t.id;
   },
 
@@ -164,6 +247,11 @@ const handlers: Handlers = {
   secretDelete: (r) => deleteSecret(r.name),
   watchStop: (r) => stopWatches(r.id),
   updateCheck: () => checkUpdate(),
+  async updateInstall() {
+    const r = await installUpdate();
+    if (r.ready) reloadSoon();
+    return r;
+  },
   reloadExtension() {
     reloadSoon();
     return null;
@@ -176,20 +264,19 @@ const handlers: Handlers = {
     return listFlows();
   },
   async flowRun(r) {
-    const res = await execute(
-      "browser_flow",
-      { action: "run", name: r.name, ...(r.tabId !== undefined ? { tabId: r.tabId } : {}) },
-      { id: crypto.randomUUID(), session: YOU },
-    );
-    return res.text;
+    const flow = listFlows().find((f) => f.name === r.name);
+    let tabId = r.tabId ?? (await panelTab());
+    // a flow for another site gets a tab of its own: what the user has open here stays
+    if (flow && originOf((await chrome.tabs.get(tabId)).url) !== flow.site) {
+      const t = await openTab({ url: flow.start ?? flow.site, active: true, agent: YOU.label, session: YOU });
+      if (t?.id === undefined) throw new HelmError("NO_TAB", "Could not open a tab for this flow.");
+      tabId = t.id;
+      await waitForLoad(tabId, OPEN_LOAD_TIMEOUT_MS).catch(() => {});
+    }
+    return asYou(tabId, { action: "run", name: r.name, tabId, ...(r.vars ? { vars: r.vars } : {}) });
   },
-  async flowResume(r) {
-    const res = await execute(
-      "browser_flow",
-      { action: "resume", run: r.run, ...(r.skip ? { skip: true } : {}) },
-      { id: crypto.randomUUID(), session: YOU },
-    );
-    return res.text;
+  flowResume(r) {
+    return asYou(pausedRun(r.run).tabId, { action: "resume", run: r.run, ...(r.skip ? { skip: true } : {}) });
   },
   flowCancel(r) {
     cancelRun(r.run);
@@ -197,17 +284,30 @@ const handlers: Handlers = {
   },
   async flowRecord(r) {
     await startRecording(r.tabId, "you", "panel");
-    await send(r.tabId, 0, "record", { on: true });
+    await recorder(r.tabId, true);
     return null;
   },
   flowHand(r) {
     addHandStep("panel", r.say);
     return null;
   },
+  flowUndo() {
+    undoStep("panel");
+    return null;
+  },
+  async flowEdit(r) {
+    await editFlow(r.name, r);
+    return listFlows();
+  },
   async flowRecordStop(r) {
-    const tabId = store.flowRecording?.by === "you" ? store.flowRecording.tabId : undefined;
-    if (tabId !== undefined) await send(tabId, 0, "record", { on: false }).catch(() => {});
-    return stopRecording("panel", r.name, r.description);
+    // the recording on show, which may be one an agent left open
+    const owner = shownRecording() ?? "panel";
+    if (owner === "panel") {
+      await Promise.all(recordedTabs(owner).map((id) => recorder(id, false)));
+      // what the page still had to say about the field the user was in
+      await new Promise((done) => setTimeout(done, 60));
+    }
+    return stopRecording(owner, r.name, r.description, r.keep !== false);
   },
   // the built-in assistant in the panel: its calls run like any agent's, so each is in Activity and Stop ends it
   async chatCall(r) {
@@ -229,11 +329,40 @@ const handlers: Handlers = {
 
   memorySites: () => listSites(),
   async memoryMap(r) {
-    const site = r.site ?? siteOf((await chrome.tabs.get(await panelTab(r.tabId))).url);
-    return site ? ((await siteMap(site)) ?? null) : null;
+    const url = r.site ?? (r.tabId === undefined ? undefined : (await chrome.tabs.get(r.tabId)).url);
+    const site = siteOf(url);
+    const map = site ? await siteMap(site) : undefined;
+    return map ? { map, here: r.site ? "" : pageKey(url ?? "") } : null;
+  },
+  async memoryEdit(r) {
+    await editMemory(r.site, r);
+    return null;
   },
   memoryForget: (r) => forget(r.site),
 };
+
+const ACCESS = ["ask", "allow", "never"];
+/** Settings with a fixed set of values: anything else is refused, so a bad value never reaches the worker. */
+const CHOICES: Partial<Record<keyof Settings, readonly unknown[]>> = {
+  agentWindow: ["shared", "own"],
+  tabGroups: ["off", "one", "agent"],
+  claimTabs: ACCESS,
+  closeMyTabs: ACCESS,
+  downloads: ACCESS,
+  uploads: ACCESS,
+};
+
+function checkedSettings(patch: Partial<Settings>): Partial<Settings> {
+  for (const [k, allowed] of Object.entries(CHOICES)) {
+    const v = patch[k as keyof Settings];
+    if (v !== undefined && !allowed.includes(v)) throw new HelmError("INVALID_ARGS", `Unknown value for ${k}.`);
+  }
+  for (const k of ["tabIdleMin", "tabLimit"] as const) {
+    const v = patch[k];
+    if (v !== undefined && !(Number.isInteger(v) && v >= 0 && v <= 10_000)) throw new HelmError("INVALID_ARGS", `${k} must be 0 or more.`);
+  }
+  return patch.downloadFolder === undefined ? patch : { ...patch, downloadFolder: cleanFolder(patch.downloadFolder) };
+}
 
 export async function panelRequest(r: PanelRequest): Promise<unknown> {
   await store.ready;

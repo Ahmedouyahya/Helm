@@ -3,11 +3,15 @@ import {
   EXTENSION_ID,
   type ExtToBridge,
   encodeFrame,
+  HelmError,
   PING_INTERVAL_MS,
   PROTOCOL_VERSION,
   parseBridgeFrame,
+  type UpdateStateFrame,
 } from "@helm/shared";
+import { inFirefox } from "../../common/browser.ts";
 import { browserInfo } from "./browser-info.ts";
+import { sessionsLost, sessionsThere } from "./sessions.ts";
 import { store } from "./store.ts";
 
 /**
@@ -40,6 +44,9 @@ const CLOSE_PROTOCOL = 4002;
 
 const YIELD_MSG = "Another browser or profile is using this Helm bridge. Click Reconnect to take it over.";
 
+const NO_FIREFOX_MSG =
+  "This Helm bridge is not set up for Firefox. In the Helm folder run npm run setup -- --firefox, then restart your agent.";
+
 let ws: WebSocket | null = null;
 let attempt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,20 +71,60 @@ const link: Link = {
   },
 };
 
+let updating: { id: string; on(f: UpdateStateFrame): void; lost(): void } | null = null;
+
+/** Ask the bridge to update the folder it runs from, and wait until it is done. */
+export function askBridge(o: { answerMs: number; totalMs: number }): Promise<{ ok: boolean; text: string }> {
+  if (!isConnected())
+    return Promise.reject(
+      new HelmError("NOT_CONNECTED", "No bridge is connected to do it.", "Run npm run update in the Helm folder instead."),
+    );
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const end = (settle: () => void) => {
+      clearTimeout(timer);
+      updating = null;
+      settle();
+    };
+    const late = (why: string) => () => end(() => reject(new HelmError("TIMEOUT", why, "Run npm run update in the Helm folder instead.")));
+    let timer = setTimeout(late("The bridge does not know how to update itself (it is from an older Helm)."), o.answerMs);
+    updating = {
+      id,
+      on(f) {
+        clearTimeout(timer);
+        if (f.state === "running") timer = setTimeout(late("The update did not finish in time."), o.totalMs);
+        else end(() => resolve({ ok: f.state === "done", text: f.text }));
+      },
+      lost: () => end(() => reject(new HelmError("NOT_CONNECTED", "The bridge went away before the update was finished."))),
+    };
+    link.send({ type: "update", id });
+  });
+}
+
 function setConn(patch: Partial<typeof store.conn>): void {
   Object.assign(store.conn, patch);
   store.changed();
 }
 
+interface Health {
+  up: boolean;
+  /** an extension is already connected */
+  busy: boolean;
+  /** this browser may connect at all */
+  welcome: boolean;
+}
+const DOWN: Health = { up: false, busy: false, welcome: false };
+
 /** Probe /health first: a refused fetch is quiet, a refused WebSocket spams the extension error log. */
-async function probe(port: number): Promise<{ up: boolean; busy: boolean }> {
+async function probe(port: number): Promise<Health> {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS), cache: "no-store" });
-    if (!r.ok) return { up: false, busy: false };
-    const j = (await r.json()) as { name?: string; extension?: boolean };
-    return { up: j.name === "helm-bridge", busy: Boolean(j.extension) };
+    if (!r.ok) return DOWN;
+    const j = (await r.json()) as { name?: string; extension?: boolean; firefox?: boolean };
+    // a refused WebSocket does not say why, so the bridge tells it here (one from before Firefox support says nothing)
+    return { up: j.name === "helm-bridge", busy: Boolean(j.extension), welcome: !inFirefox() || j.firefox === true };
   } catch {
-    return { up: false, busy: false };
+    return DOWN;
   }
 }
 
@@ -98,6 +145,7 @@ export async function connect(): Promise<void> {
     setConn(yielded ? { port, nextRetryAt: undefined } : { status: "connecting", port, nextRetryAt: undefined });
     const health = await probe(port);
     if (!health.up) return scheduleRetry(`No Helm bridge on 127.0.0.1:${port}`);
+    if (!health.welcome) return scheduleRetry(NO_FIREFOX_MSG, YIELD_RETRY_MS, true);
     if (yielded && health.busy) return scheduleRetry(YIELD_MSG, YIELD_RETRY_MS);
     yielded = false;
     open(port);
@@ -131,7 +179,14 @@ function open(port: number): void {
     switch (f.type) {
       case "welcome":
         attempt = 0;
-        setConn({ status: "connected", serverVersion: f.serverVersion, lastError: undefined, everConnected: true, since: Date.now() });
+        setConn({
+          status: "connected",
+          serverVersion: f.serverVersion,
+          lastError: undefined,
+          refused: false,
+          everConnected: true,
+          since: Date.now(),
+        });
         startPing(sock);
         break;
       case "call":
@@ -139,6 +194,12 @@ function open(port: number): void {
         break;
       case "cancel":
         handlers.cancel(f.id);
+        break;
+      case "sessions":
+        sessionsThere(f.ids, f.sure);
+        break;
+      case "updateState":
+        if (updating?.id === f.id) updating.on(f);
         break;
       case "ping":
         link.send({ type: "pong", t: f.t });
@@ -152,7 +213,9 @@ function open(port: number): void {
     if (ws !== sock) return;
     ws = null;
     stopPing();
+    sessionsLost();
     handlers.lost();
+    updating?.lost();
     if (ev.code === CLOSE_REPLACED) {
       yielded = true;
       scheduleRetry(YIELD_MSG, YIELD_RETRY_MS);
@@ -165,10 +228,10 @@ function open(port: number): void {
   };
 }
 
-function scheduleRetry(why: string, fixedDelay?: number): void {
+function scheduleRetry(why: string, fixedDelay?: number, refused = false): void {
   const delay = fixedDelay ?? Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** attempt);
   attempt = Math.min(attempt + 1, 10);
-  setConn({ status: "disconnected", lastError: why, latency: undefined, nextRetryAt: Date.now() + delay });
+  setConn({ status: "disconnected", lastError: why, refused, latency: undefined, nextRetryAt: Date.now() + delay });
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = setTimeout(() => void connect(), delay);
 }
@@ -201,6 +264,7 @@ export function reconnect(): void {
   ws = null;
   stopPing();
   if (old) {
+    sessionsLost();
     handlers.lost();
     try {
       old.close(1000, "reconnect");

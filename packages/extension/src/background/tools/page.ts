@@ -1,23 +1,46 @@
-import { capText, diffSnapshots, HelmError, shortUrl, truncate } from "@helm/shared";
+import { capText, diffSnapshots, HelmError, quote, READ_CAP, shortUrl, type ToolArgs, truncate } from "@helm/shared";
+import { isScriptable } from "../../common/scriptable.ts";
+import type { Until } from "../../content/await.ts";
+import { NAV_LOAD_TIMEOUT_MS } from "../core/config.ts";
+import { forgetFailure, loadFailure } from "../core/load-state.ts";
 import { siteOf, store } from "../core/store.ts";
+import { seconds, untilText, type WaitEnd, waitForPage } from "../services/await.ts";
+import { downloadLines, expectDownloads } from "../services/downloads.ts";
 import { evalInTab } from "../services/eval.ts";
-import { forget, noteMemory, routeMemory, showMemory, siteUrl } from "../services/memory.ts";
-import { isNetworkIdle } from "../services/network.ts";
+import { findMemory, forget, goMemory, noteMemory, routeMemory, showMemory, siteUrl } from "../services/memory.ts";
+import { codeArrived, isNetworkIdle } from "../services/network.ts";
 import {
+  childFrames,
   getTab,
-  isScriptable,
-  NavLost,
   navCount,
+  notLoaded,
+  pageAfter,
   send,
   sendStable,
   snapshotAfter,
   snapshotText,
   viewer,
+  waitForCommit,
   waitForLoad,
 } from "../services/page.ts";
 import { defaultTab } from "../services/tabs.ts";
-import { normalizeUrl, ok, settle, sleep, target, targetName } from "./common.ts";
+import { maybeViewer, PDF_TEXT, viewerFile } from "../services/viewer-file.ts";
+import { guardScript, normalizeUrl, ok, settle, sleep, target, targetName } from "./common.ts";
 import { byAction, say, type ToolSpecs } from "./types.ts";
+
+const notMet = (ms: number, why: string) =>
+  new HelmError(
+    "TIMEOUT",
+    `Condition not met after ${ms} ms${why ? ` (${why})` : ""}.`,
+    "Take a snapshot to see the current state; adjust the condition or timeoutMs.",
+  );
+
+function waitText(a: ToolArgs<"browser_wait_for">): string {
+  const { text, textGone, selector, label, url } = a;
+  if (text || textGone || selector || label || url) return untilText({ text, textGone, selector, label, url });
+  if (a.any?.length) return a.any.map(untilText).join(" or ");
+  return a.change ? "a change" : a.networkIdle ? "network idle" : "a condition";
+}
 
 export const pageTools = {
   browser_navigate: {
@@ -26,14 +49,25 @@ export const pageTools = {
     async run(a, ctx) {
       const url = normalizeUrl(a.url);
       const before = navCount.get(ctx.tabId) ?? 0;
-      await chrome.tabs.update(ctx.tabId, { url });
-      // wait for the commit, then the load
-      const deadline = Date.now() + 2000;
-      while ((navCount.get(ctx.tabId) ?? 0) === before && Date.now() < deadline) await sleep(25, ctx.signal);
-      const loaded = await waitForLoad(ctx.tabId, 30_000);
-      await settleDom(ctx.tabId);
+      const from = (await getTab(ctx.tabId)).url ?? "";
+      forgetFailure(ctx.tabId);
+      const since = Date.now();
+      const over = await expectDownloads(ctx.tabId, ctx, from, url);
+      // going to another #part of the same page replaces nothing, so there is no commit to wait for
+      const samePage = url.includes("#") && url !== from && url.split("#")[0] === from.split("#")[0];
+      let note = "";
+      try {
+        await chrome.tabs.update(ctx.tabId, { url });
+        if (!samePage) await waitForCommit(ctx.tabId, before, ctx.signal);
+        note = await arrived(ctx.tabId, await waitForLoad(ctx.tabId, NAV_LOAD_TIMEOUT_MS));
+      } finally {
+        // also when no page came: left open, the user's own downloads from this site would count as the agent's
+        over();
+      }
       const tab = await getTab(ctx.tabId);
-      const head = `Navigated to ${shortUrl(tab.url ?? url, 100)}${loaded ? "" : " (still loading after 30 s)"}.`;
+      if (!samePage && (navCount.get(ctx.tabId) ?? 0) === before && tab.url === from && url !== from)
+        return ok(`${await noPage(url, ctx.tabId, since)}\nThe tab still shows ${shortUrl(from, 100)}.`, `${shortUrl(url)} was not a page`);
+      const head = `Navigated to ${shortUrl(tab.url ?? url, 100)}${note}.`;
       if (a.snapshot === false) return ok(head, `Navigated to ${shortUrl(tab.url ?? url)}`);
       return ok(`${head}\n\n${await snapshotAfter(ctx.tabId, viewer(ctx))}`, `Navigated to ${shortUrl(tab.url ?? url)}`);
     },
@@ -57,11 +91,10 @@ export const pageTools = {
         await sleep(25, ctx.signal);
       if (a.action !== "reload" && (navCount.get(ctx.tabId) ?? 0) === before && (await getTab(ctx.tabId)).url === urlBefore)
         throw new HelmError("NAVIGATION_FAILED", `There is no ${a.action === "back" ? "previous" : "next"} page in this tab's history.`);
-      await waitForLoad(ctx.tabId, 30_000);
-      await settleDom(ctx.tabId);
+      const note = await arrived(ctx.tabId, await waitForLoad(ctx.tabId, NAV_LOAD_TIMEOUT_MS));
       const tab = await getTab(ctx.tabId);
       const verb = a.action === "reload" ? "Reloaded" : a.action === "back" ? "Went back to" : "Went forward to";
-      const head = `${verb} ${shortUrl(tab.url ?? "", 100)}.`;
+      const head = `${verb} ${shortUrl(tab.url ?? "", 100)}${note}.`;
       if (a.snapshot === false) return ok(head);
       return ok(`${head}\n\n${await snapshotAfter(ctx.tabId, viewer(ctx))}`, `${verb} ${shortUrl(tab.url ?? "")}`);
     },
@@ -86,10 +119,14 @@ export const pageTools = {
     scope: "tab",
     async run(a, ctx) {
       const { frameId, t } = target({ ref: a.ref, selector: a.selector });
-      const r = await sendStable(ctx.tabId, frameId, "read", {
-        ...t,
-        maxChars: a.maxChars,
+      const r = await sendStable(ctx.tabId, frameId, "read", { ...t, maxChars: a.maxChars }).catch(async (e) => {
+        const file = maybeViewer(e) && !a.ref && !a.selector ? await viewerFile(ctx.tabId) : null;
+        if (!file) throw e;
+        const tab = await getTab(ctx.tabId);
+        const text = file.kind === "pdf" ? PDF_TEXT : capText(file.text, a.maxChars ?? READ_CAP);
+        return { text, source: file.kind === "pdf" ? "PDF viewer" : "JSON file", url: tab.url ?? "", title: tab.title ?? "", pdf: false };
       });
+      if (r.pdf) r.text = PDF_TEXT;
       return ok(
         `URL: ${r.url}\nTitle: ${r.title}\nSource: ${r.source}\n\n${r.text}`,
         `Read ${r.text.length.toLocaleString()} chars from ${r.source}`,
@@ -111,8 +148,20 @@ export const pageTools = {
     describe: (a) => say(`Finding "${truncate(a.text, 40)}"`, `Searched for "${truncate(a.text, 40)}"`),
     scope: "tab",
     async run(a, ctx) {
-      const r = await sendStable(ctx.tabId, 0, "find", a);
-      return ok(r.text, `Found ${r.count} match${r.count === 1 ? "" : "es"} for "${a.text}"`);
+      const top = await sendStable(ctx.tabId, 0, "find", a);
+      const limit = a.limit ?? 20;
+      // the page itself first; its frames are searched while there is room for more
+      const frames = top.count < limit ? await childFrames(ctx.tabId) : [];
+      const inside = await Promise.all(
+        frames.map(async (f) => {
+          const r = await send(ctx.tabId, f.frameId, "find", { ...a, limit: limit - top.count }, 2500).catch(() => null);
+          return r?.count ? { count: r.count, text: r.text.replace(/^\[(e\d+)\]/gm, `[$1@${f.frameId}]`), url: f.url } : null;
+        }),
+      );
+      const found = inside.filter((r) => r !== null);
+      const count = found.reduce((n, r) => n + r.count, top.count);
+      const text = [top.count || !found.length ? top.text : "", ...found.map((r) => `In the frame ${shortUrl(r.url, 80)}:\n${r.text}`)];
+      return ok(text.filter(Boolean).join("\n"), `Found ${count} match${count === 1 ? "" : "es"} for "${a.text}"`);
     },
   },
 
@@ -166,65 +215,57 @@ export const pageTools = {
 
   browser_wait_for: {
     describe: (a) => {
-      const what = a.text
-        ? `"${truncate(a.text, 30)}"`
-        : (a.selector ?? a.url ?? (a.networkIdle ? "network idle" : a.textGone ? `"${truncate(a.textGone, 30)}" to go` : "a condition"));
+      const what = waitText(a);
       return say(`Waiting for ${what}`, `Waited for ${what}`);
     },
     scope: "tab",
     caps: (a) => (a.fn !== undefined ? ["script"] : []),
     async run(a, ctx) {
+      const { text, textGone, selector, label, url } = a;
+      const own = { text, textGone, selector, label, url };
+      const any = [...(Object.values(own).some(Boolean) ? [own] : []), ...(a.any ?? [])];
+      if (!any.length && !a.change && !a.networkIdle && !a.fn)
+        throw new HelmError("INVALID_ARGS", "Say what to wait for: text, textGone, selector, label, url, any, change, networkIdle or fn.");
+      if (any.some((u) => !Object.values(u).some(Boolean))) throw new HelmError("INVALID_ARGS", "An entry of any is empty.");
       const timeout = a.timeoutMs ?? 10_000;
       const deadline = Date.now() + timeout;
-      const cond = { text: a.text, textGone: a.textGone, selector: a.selector, url: a.url };
-      const hasDom = Boolean(a.text || a.textGone || a.selector || a.url);
+      let seen: WaitEnd | null = null;
+      // the page may have changed since the agent last saw it: that is the change it waits for
+      if (a.change && !any.length && !a.within && store.lastSnapshot.get(ctx.tabId)?.session === viewer(ctx)) {
+        const now = await pageAfter(ctx.tabId, viewer(ctx));
+        if (!now.startsWith("Page unchanged")) return ok(`The page changed since your last look.\n${now}`, "The page had changed already");
+      }
+      if (any.length || a.change) {
+        seen = await waitForPage(ctx.tabId, { any, change: a.change, within: a.within, ms: timeout }, ctx.signal);
+        if (seen.alert)
+          throw new HelmError(
+            "EXPECT_FAILED",
+            `Stopped waiting after ${seconds(seen.ms)}: the page reported ${quote(seen.alert)}.`,
+            "If that has nothing to do with what you wait for, call browser_wait_for again: it is not reported twice.",
+          );
+        if (seen.met < 0) throw notMet(timeout, seen.why);
+      }
       let last = "";
       let idleSince = 0;
-      for (;;) {
-        let met = true;
-        if (hasDom) {
-          try {
-            const tab = await getTab(ctx.tabId);
-            if (!isScriptable(tab.url) || tab.status === "loading") met = false;
-            else {
-              const r = await send(ctx.tabId, 0, "check", cond, 3000);
-              met = r.met;
-              last = r.why;
-            }
-          } catch (e) {
-            if (!(e instanceof NavLost) && !(e instanceof HelmError && e.code === "TIMEOUT")) throw e;
-            met = false;
-          }
+      if (a.fn) await guardScript(ctx, a.fn);
+      while (a.fn || a.networkIdle) {
+        last = "";
+        if (a.fn && !(await evalInTab(ctx.tabId, a.fn, 0).catch(() => false))) last = "fn is falsy";
+        if (!last && a.networkIdle) {
+          if (!isNetworkIdle(ctx.tabId)) idleSince = 0;
+          else idleSince ||= Date.now();
+          if (!idleSince || Date.now() - idleSince < 300) last = "network busy";
         }
-        if (met && a.fn) {
-          try {
-            met = Boolean(await evalInTab(ctx.tabId, a.fn, 0));
-          } catch {
-            met = false;
-          }
-          if (!met) last = `fn is falsy`;
-        }
-        if (met && a.networkIdle) {
-          if (isNetworkIdle(ctx.tabId)) {
-            if (!idleSince) idleSince = Date.now();
-            met = Date.now() - idleSince >= 300;
-          } else {
-            idleSince = 0;
-            met = false;
-          }
-          if (!met) last = "network busy";
-        }
-        if (met) break;
-        if (Date.now() > deadline)
-          throw new HelmError(
-            "TIMEOUT",
-            `Condition not met after ${timeout} ms${last ? ` (${last})` : ""}.`,
-            "Take a snapshot to see the current state; adjust the condition or timeoutMs.",
-          );
+        if (!last) break;
+        if (Date.now() > deadline) throw notMet(timeout, last);
         await sleep(100, ctx.signal);
       }
       const r = await settle(ctx, null, false, a.snapshot);
-      return ok(`Condition met.\n${r.text}`.trim(), "Condition met");
+      const which =
+        seen && any.length > 1 && seen.met < any.length ? `: ${untilText(any[seen.met] as Until)} (${seen.met + 1} of ${any.length})` : "";
+      const head = seen ? `Condition met after ${seconds(seen.ms)}${which}.` : "Condition met.";
+      const where = seen?.where?.length ? `\nWhere it happened:\n${seen.where.map((l) => `  ${l}`).join("\n")}` : "";
+      return ok(`${head}${where}\n${r.text}`.trim(), `Condition met${which}`);
     },
   },
 
@@ -244,18 +285,26 @@ export const pageTools = {
     describe: (a) =>
       byAction(a.action, {
         show: ["Reading site memory", "Read site memory"],
+        go: [`Going to ${truncate(a.to ?? "", 40)}`, `Went to ${truncate(a.to ?? "", 40)}`],
+        find: [`Searching site memory for "${truncate(a.query ?? "", 40)}"`, `Searched site memory for "${truncate(a.query ?? "", 40)}"`],
         route: [`Looking up a route to ${truncate(a.to ?? "", 40)}`, `Looked up a route to ${truncate(a.to ?? "", 40)}`],
         note: ["Saving a note to site memory", "Saved a note to site memory"],
         forget: ["Forgetting site memory", "Forgot site memory"],
       }),
-    scope: "none",
-    async run(a) {
+    // going somewhere acts on the tab, so it takes the tab's turn; the rest only reads or writes what is remembered
+    scope: (a) => (a.action === "go" ? "tab" : "none"),
+    async run(a, ctx) {
+      if (a.action === "go") return ok(await goMemory(ctx.url, a.to ?? "", ctx.run));
+      if (a.action === "find") {
+        const at = a.site ? siteUrl(a.site) : (await getTab(a.tabId ?? (await defaultTab(ctx))).catch(() => null))?.url;
+        return ok(await findMemory(at, a.query ?? ""));
+      }
       // the site named, else the site of the tab the agent is using
-      const url = a.site ? siteUrl(a.site) : (await getTab(a.tabId ?? (await defaultTab()))).url;
+      const url = a.site ? siteUrl(a.site) : (await getTab(a.tabId ?? (await defaultTab(ctx)))).url;
       if (a.action === "show") return ok(await showMemory(url));
       if (a.action === "route") return ok(await routeMemory(url, a.to ?? ""));
       if (a.action === "note") {
-        const tab = a.site ? null : await getTab(a.tabId ?? (await defaultTab()));
+        const tab = a.site ? null : await getTab(a.tabId ?? (await defaultTab(ctx)));
         if (tab?.incognito) throw new HelmError("DENIED", "Nothing is remembered for private windows.");
         return ok(await noteMemory(url, a.text ?? "", a.page));
       }
@@ -284,9 +333,35 @@ async function goHistory(tabId: number, delta: number): Promise<void> {
   await (delta < 0 ? chrome.tabs.goBack(tabId) : chrome.tabs.goForward(tabId)).catch(() => {});
 }
 
-/** After a load, give client-rendered pages a moment to paint (pending work done and DOM quiet, cap 2 s). */
-export async function settleDom(tabId: number): Promise<void> {
+/** What to say when an address gave no page to show: usually it was a file. */
+export async function noPage(url: string, tabId: number, since: number): Promise<string> {
+  const files = await downloadLines(tabId, since);
+  if (files.length) return `${shortUrl(url, 100)} is a file, not a page.\n${files.join("\n")}`;
+  return `${shortUrl(url, 100)} opened no page: it started a download, or the server had nothing to show. See browser_download {action:"list"}.`;
+}
+
+/** How long a loaded page may go on fetching scripts before it is taken as it is. */
+const PARTS_CAP_MS = 1500;
+
+/**
+ * After a load, give client-rendered pages a moment to paint (pending work done and DOM quiet, cap 2 s).
+ * Returns what the agent should know about the load, in brackets, or "". Throws when no page came.
+ */
+export async function arrived(tabId: number, loaded: boolean): Promise<string> {
+  const { url } = await getTab(tabId);
+  const settle = () => send(tabId, 0, "idle", { afterLoad: true, capMs: 2000 }, 5000).catch(() => null);
+  let page = isScriptable(url) ? await settle() : null;
+  // parts the page pulls in by import() come after its own files, and bring content of their own
+  for (const until = Date.now() + PARTS_CAP_MS; page && !codeArrived(tabId) && Date.now() < until; ) {
+    await sleep(50);
+    if (codeArrived(tabId)) page = await settle();
+  }
   const tab = await getTab(tabId);
-  if (!isScriptable(tab.url)) return;
-  await send(tabId, 0, "idle", { afterLoad: true, capMs: 2000 }, 5000).catch(() => {});
+  const failure = loadFailure(tabId);
+  if (failure) throw notLoaded(tab, failure);
+  const notes = [
+    page?.status ? `HTTP ${page.status}` : "",
+    loaded || tab.status === "complete" ? "" : "usable, though some of its files are still loading",
+  ].filter(Boolean);
+  return notes.length ? ` (${notes.join("; ")})` : "";
 }

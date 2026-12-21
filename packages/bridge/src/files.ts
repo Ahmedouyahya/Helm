@@ -1,6 +1,7 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute } from "node:path";
-import { HelmError, MAX_FRAME_BYTES, type ToolFile } from "@helm/shared";
+import { homedir } from "node:os";
+import { basename, dirname, extname, isAbsolute, join } from "node:path";
+import { formatBytes, HelmError, MAX_FRAME_BYTES, type ToolFile } from "@helm/shared";
 
 const MIME: Record<string, string> = {
   ".png": "image/png",
@@ -15,6 +16,33 @@ const MIME: Record<string, string> = {
   ".json": "application/json",
   ".html": "text/html",
   ".zip": "application/zip",
+  ".md": "text/markdown",
+  ".xml": "application/xml",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+  ".heic": "image/heic",
+  ".ico": "image/x-icon",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".gz": "application/gzip",
+  ".tar": "application/x-tar",
+  ".rtf": "application/rtf",
+  ".epub": "application/epub+zip",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".odt": "application/vnd.oasis.opendocument.text",
+  ".ods": "application/vnd.oasis.opendocument.spreadsheet",
 };
 
 /**
@@ -35,7 +63,8 @@ export async function preprocessArgs(tool: string, args: Record<string, unknown>
     const inline = (args.files as UploadFile[] | undefined) ?? [];
     let total = inline.reduce((n, f) => n + Math.floor((f.base64.length * 3) / 4), 0);
     const files: UploadFile[] = [];
-    for (const p of args.paths as string[]) {
+    for (const given of args.paths as string[]) {
+      const p = /^~[\\/]/.test(given) ? join(homedir(), given.slice(2)) : given;
       const size = await uploadSize(p);
       total += size;
       if (total > MAX_UPLOAD_BYTES)
@@ -60,7 +89,7 @@ async function uploadSize(p: string): Promise<number> {
   try {
     s = await stat(p);
   } catch {
-    throw new HelmError("INVALID_ARGS", `File not found: ${p}`);
+    throw new HelmError("INVALID_ARGS", `File not found: ${p}`, "Give the full path of a file on the user's computer.");
   }
   if (!s.isFile()) throw new HelmError("INVALID_ARGS", `Not a regular file: ${p}`);
   return s.size;
@@ -87,10 +116,4 @@ export async function writeFiles(files: ToolFile[] | undefined, allowed: Readonl
     }
   }
   return out;
-}
-
-export function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }

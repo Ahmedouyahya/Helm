@@ -26,12 +26,17 @@ export const ACTIVITY_CAP = 300;
 export const NAME_CAP = 80;
 /** Where releases are published; the update check reads this repository and nothing else. */
 export const REPO = "Ahmedouyahya/Helm";
+/**
+ * What Firefox calls this add-on. It is not an identity the bridge can check: Firefox gives every install
+ * its own random moz-extension:// origin (see isAllowedExtensionOrigin).
+ */
+export const FIREFOX_ADDON_ID = "helm@ahmedouyahya.github.io";
 /** Longest a browser_watch wait blocks before answering "nothing yet". */
 export const WATCH_WAIT_MAX_S = 150;
 export const WATCH_LIMITS = { watches: 8, events: 50, lines: 20, lineChars: 300 } as const;
 
 /** Saved flows: how many, how long, and how many recent steps each tab keeps for "save the last N". */
-export const FLOW_LIMITS = { flows: 60, steps: 80, recent: 30, nameChars: 60, handChars: 400 } as const;
+export const FLOW_LIMITS = { flows: 60, steps: 80, recent: 30, each: 50, nameChars: 60, handChars: 400 } as const;
 
 /** Tools a flow can replay. Everything here acts on the page by label or selector, so it survives a reload. */
 export const FLOW_TOOLS = [
@@ -44,4 +49,6 @@ export const FLOW_TOOLS = [
   "browser_hover",
   "browser_wait_for",
   "browser_expect",
+  "browser_history",
+  "browser_focus",
 ] as const;

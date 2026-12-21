@@ -295,7 +295,7 @@ export function Palette() {
               ref={listRef}
               id="palette-list"
               role="listbox"
-              aria-label="Commands"
+              aria-label={t("palette.label")}
               className="min-h-0 overflow-y-auto overscroll-contain p-1"
             >
               {list.map((c, idx) => (

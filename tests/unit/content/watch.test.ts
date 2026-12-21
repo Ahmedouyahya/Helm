@@ -21,7 +21,7 @@ beforeEach(() => {
 
 describe("page watcher", () => {
   it("takes what is on the page as the baseline and reports only new lines, once each", async () => {
-    expect(watchStart({ id: "w1", selector: "#chats" })).toEqual({ found: true, lines: 1 });
+    expect(watchStart({ id: "w1", selector: "#chats" })).toMatchObject({ found: true, lines: 1 });
     document.querySelector("#chats")?.insertAdjacentHTML("beforeend", "<li>Bob: are you there?</li>");
     document.querySelector("#other")?.append("more noise");
     await settle();
@@ -33,6 +33,15 @@ describe("page watcher", () => {
     list.innerHTML = same;
     await settle();
     expect(sent).toHaveLength(1);
+  });
+
+  it("reports what a page that loaded again has more than before", async () => {
+    const { seen } = watchStart({ id: "w5", selector: "#chats" });
+    watchStop({});
+    document.querySelector("#chats")?.insertAdjacentHTML("beforeend", "<li>Bob: came with the reload</li>");
+    watchStart({ id: "w5", selector: "#chats", base: seen });
+    await settle();
+    expect(sent.map((s) => s.lines)).toEqual([["Bob: came with the reload"]]);
   });
 
   it("reports a repeated line as news, and reads a page that never goes quiet", async () => {

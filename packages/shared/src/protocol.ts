@@ -69,14 +69,35 @@ export interface CancelFrame {
   type: "cancel";
   id: string;
 }
+/**
+ * bridge → extension: every agent session that is there now, sent whenever it changes. `sure`: all bridges that share
+ * the link have said theirs. peer → primary: the sessions this bridge speaks for.
+ */
+export interface SessionsFrame {
+  type: "sessions";
+  ids: string[];
+  sure: boolean;
+}
+/** extension → bridge: update the Helm folder the bridge runs from */
+export interface UpdateFrame {
+  type: "update";
+  id: string;
+}
+/** bridge → extension: how that is going */
+export interface UpdateStateFrame {
+  type: "updateState";
+  id: string;
+  state: "running" | "done" | "failed";
+  text: string;
+}
 export type ResultFrame =
   | { type: "result"; id: string; ok: true; data: ToolResultData }
   | { type: "result"; id: string; ok: false; error: HelmErrorShape };
 
 /** extension → bridge */
-export type ExtToBridge = HelloFrame | ResultFrame | PingFrame | PongFrame;
+export type ExtToBridge = HelloFrame | ResultFrame | UpdateFrame | PingFrame | PongFrame;
 /** bridge → extension */
-export type BridgeToExt = WelcomeFrame | CallFrame | CancelFrame | PingFrame | PongFrame;
+export type BridgeToExt = WelcomeFrame | CallFrame | CancelFrame | SessionsFrame | UpdateStateFrame | PingFrame | PongFrame;
 /**
  * Peer handshake: each side proves it knows the shared secret without sending it. The peer sends a
  * random nonce in the upgrade request; the primary answers with its own nonce and an HMAC of the
@@ -89,7 +110,7 @@ export interface AuthFrame {
   proof: string;
 }
 /** peer bridge → primary bridge (the peer is a caller, like the bridge towards the extension) */
-export type PeerToPrimary = AuthFrame | CallFrame | CancelFrame | PingFrame | PongFrame;
+export type PeerToPrimary = AuthFrame | CallFrame | CancelFrame | SessionsFrame | PingFrame | PongFrame;
 /** primary bridge → peer bridge (the primary relays the extension's results) */
 export type PrimaryToPeer = AuthFrame | ResultFrame | PingFrame | PongFrame;
 
@@ -131,6 +152,9 @@ const VALID: Record<FrameType, (f: Obj) => boolean> = {
     isNum(f.timeoutMs) &&
     (f.session === undefined || (isObj(f.session) && isStr(f.session.id) && isStr(f.session.label))),
   cancel: (f) => isStr(f.id),
+  sessions: (f) => Array.isArray(f.ids) && f.ids.every(isStr) && typeof f.sure === "boolean",
+  update: (f) => isStr(f.id),
+  updateState: (f) => isStr(f.id) && isStr(f.text) && ["running", "done", "failed"].includes(f.state as string),
   auth: (f) => isHex(f.proof) && (f.nonce === undefined || isHex(f.nonce)),
   result: (f) => isStr(f.id) && (f.ok === true ? isResultData(f.data) : f.ok === false && isErrorShape(f.error)),
 };
@@ -160,11 +184,11 @@ function parseAs<F extends Frame>(allowed: ReadonlySet<FrameType>) {
 }
 
 /** Frames the bridge accepts from the extension. */
-export const parseExtFrame = parseAs<ExtToBridge>(new Set(["hello", "result", "ping", "pong"]));
+export const parseExtFrame = parseAs<ExtToBridge>(new Set(["hello", "result", "update", "ping", "pong"]));
 /** Frames the extension accepts from the bridge. */
-export const parseBridgeFrame = parseAs<BridgeToExt>(new Set(["welcome", "call", "cancel", "ping", "pong"]));
+export const parseBridgeFrame = parseAs<BridgeToExt>(new Set(["welcome", "call", "cancel", "sessions", "updateState", "ping", "pong"]));
 /** Frames the primary bridge accepts from a peer. */
-export const parsePeerFrame = parseAs<PeerToPrimary>(new Set(["auth", "call", "cancel", "ping", "pong"]));
+export const parsePeerFrame = parseAs<PeerToPrimary>(new Set(["auth", "call", "cancel", "sessions", "ping", "pong"]));
 /** Frames a peer bridge accepts from the primary. */
 export const parsePrimaryFrame = parseAs<PrimaryToPeer>(new Set(["auth", "result", "ping", "pong"]));
 
@@ -175,17 +199,29 @@ export function encodeFrame(f: Frame): string {
   return JSON.stringify(f);
 }
 
-/** Allowed WebSocket Origin for a pinned extension id. */
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const FIREFOX_ORIGIN = "moz-extension://";
+
+/** The WebSocket Origin of an extension id: a Chromium id, or the UUID Firefox gave one install. */
 export function extensionOrigin(id: string): string {
-  return `chrome-extension://${id}`;
+  return UUID.test(id) ? `${FIREFOX_ORIGIN}${id}` : `chrome-extension://${id}`;
 }
 
 /**
  * Origin policy for the bridge:
- * - the pinned extension origin is accepted on the extension endpoint;
+ * - the pinned extension origins are accepted on the extension endpoint;
+ * - with `anyFirefox` (the user asked for it) so is every Firefox extension. Firefox gives each install a
+ *   random origin, so the bridge can tell an extension from a web page but not Helm from another extension;
+ *   listing the install's UUID as an allowed id pins it exactly;
  * - any other origin (web pages, other extensions) is rejected.
  */
-export function isAllowedExtensionOrigin(origin: string | undefined, allowedIds: readonly string[]): boolean {
+export function isAllowedExtensionOrigin(origin: string | undefined, allowedIds: readonly string[], anyFirefox = false): boolean {
   if (!origin) return false;
-  return allowedIds.some((id) => origin === extensionOrigin(id));
+  if (allowedIds.some((id) => origin === extensionOrigin(id))) return true;
+  return anyFirefox && origin.startsWith(FIREFOX_ORIGIN) && UUID.test(origin.slice(FIREFOX_ORIGIN.length));
+}
+
+/** Can some Firefox install connect to a bridge with this policy? (what /health tells a refused panel) */
+export function acceptsFirefox(allowedIds: readonly string[], anyFirefox = false): boolean {
+  return anyFirefox || allowedIds.some((id) => UUID.test(id));
 }

@@ -1,6 +1,7 @@
 import { HelmError, type ToolDef } from "@helm/shared";
 import { LEASE_MS } from "../core/config.ts";
 import { holdsSecret, markScripted, tabScripted } from "../core/documents.ts";
+import { deepSupported } from "../core/firefox.ts";
 import { store } from "../core/store.ts";
 import { requestApproval } from "../services/approvals.ts";
 import { isAttached } from "../services/cdp.ts";
@@ -52,6 +53,7 @@ export function factsAt(c: CallFacts, url: string | undefined): Facts {
     holdsSecret: holdsSecret(c.tabId),
     scripted: tabScripted(c.tabId),
     vision: store.settings.vision,
+    deepSupported: deepSupported(),
     deepAttached: isAttached(c.tabId),
     deepAllowed: store.deepAllowed(url),
   };

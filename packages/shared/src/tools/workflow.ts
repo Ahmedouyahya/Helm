@@ -3,20 +3,29 @@ import { z } from "zod";
 import { FLOW_LIMITS, FLOW_TOOLS, MAX_TOOL_TIMEOUT_MS, TOOL_TIMEOUT_SLACK_MS, WAIT_FOR_MAX_MS, WATCH_WAIT_MAX_S } from "../constants.ts";
 import { ref, requiredFor, snapshot, tabId, tool } from "./common.ts";
 
+/** One thing browser_wait_for can wait for. */
+const condition = {
+  text: z.string().optional(),
+  textGone: z.string().optional(),
+  selector: z.string().optional(),
+  label: z.string().optional(),
+  url: z.string().optional(),
+};
+
 export const workflowTools = [
   tool({
     name: "browser_wait_for",
     title: "Wait for",
     description:
-      "Wait until a condition holds: text appears (or textGone disappears), selector exists, URL matches (substring or /regex/), network is idle, or a JS predicate returns truthy.",
+      'Wait for a change that takes a while, and get the part of the page where it happened. Answers the moment it happens. Give what should appear (text, selector, or label for a control that must be there and enabled), go (textGone) or be the address (url: part of it or /regex/); all that you give must hold. When it can end in more than one way, list them in any, such as [{"text":"Payment accepted"},{"text":"declined"}]: the answer says which one it was. change:true waits for anything new. within keeps it to one part of the page. An error the page announces meanwhile ends the wait early.',
     schema: z.object({
-      text: z.string().optional(),
-      textGone: z.string().optional(),
-      selector: z.string().optional(),
-      url: z.string().optional(),
+      ...condition,
+      any: z.array(z.object(condition)).min(1).max(8).optional().describe("Ways it can end; the first that holds ends the wait."),
+      change: z.boolean().optional().describe("Any new or removed text (in within, when given)."),
+      within: z.string().optional().describe("Ref or CSS selector of the part to look in. Default: the whole page."),
       networkIdle: z.boolean().optional(),
       fn: z.string().optional().describe("JS expression evaluated in the page until truthy."),
-      timeoutMs: z.number().int().min(100).max(WAIT_FOR_MAX_MS).optional(),
+      timeoutMs: z.number().int().min(100).max(WAIT_FOR_MAX_MS).optional().describe("Default 10000."),
       tabId: tabId.optional(),
       snapshot: snapshot.optional(),
     }),
@@ -62,17 +71,19 @@ export const workflowTools = [
     name: "browser_memory",
     title: "Site memory",
     description:
-      'What Helm remembers about a site from earlier visits: its pages, the actions that worked on each, and where they led. The first result on a page you have visited before already ends with the hints for that page, so call this only for more. "show": the whole map of the site. "route": the known steps from the current page to another (to: a path, or part of a page title). "note": save a short tip for the current page for next time (something you had to find out the hard way). "forget": delete what is remembered for the site. Typed text is never stored; never put secrets in a note.',
+      'What Helm remembers about a site from earlier visits: its pages, the actions that worked on each, and where they led. The first result on a page you have visited before already ends with the hints for that page, so call this only for more. "go": open a remembered page in one call, by its address or along the steps that led there before (to: a path, a menu entry, or part of a page title). "show": the whole map of the site. "find": search everything remembered (query) for a page, a control, a form field or a note. "route": only tell the steps to a page. "note": save a short tip for the current page for next time (something you had to find out the hard way). "forget": delete what is remembered for the site. Typed text is never stored; never put secrets in a note.',
     schema: z
       .object({
-        action: z.enum(["show", "route", "note", "forget"]),
-        to: z.string().optional().describe('For "route": the page to reach, e.g. "/settings/billing" or "billing".'),
+        action: z.enum(["show", "go", "find", "route", "note", "forget"]),
+        to: z.string().optional().describe('For "go" and "route": the page to reach, e.g. "/settings/billing" or "billing".'),
+        query: z.string().max(120).optional().describe('For "find": words to look for.'),
         text: z.string().max(240).optional().describe('For "note": the tip to save.'),
         page: z.string().optional().describe('For "note": the path the note is about. Default: the current page.'),
         site: z.string().optional().describe("Host or origin to look up. Default: the site of the current Helm tab."),
         tabId: tabId.optional(),
       })
-      .refine(...requiredFor(["route"], "to"))
+      .refine(...requiredFor(["go", "route"], "to"))
+      .refine(...requiredFor(["find"], "query"))
       .refine(...requiredFor(["note"], "text")),
   }),
   tool({
@@ -102,20 +113,30 @@ export const workflowTools = [
     name: "browser_update",
     title: "Update Helm",
     description:
-      'Helm\'s own version. "check": is a newer version published (one request to the project\'s GitHub page), and how to install it. "reload": reload the browser extension after you rebuilt it (run `npm run update` in the Helm folder first); the connection drops for a few seconds and comes back by itself.',
-    schema: z.object({ action: z.enum(["check", "reload"]) }),
+      'Helm\'s own version. "check": is a newer version published (one request to the project\'s GitHub page), and whether a newer build waits to be loaded. "install": update a cloned Helm in one call: pull, install, build, reload the extension (a minute or so); a failed update leaves the old version in place. "reload": reload the browser extension, e.g. after you rebuilt it; your tabs are kept, the connection drops for a few seconds and comes back by itself.',
+    schema: z.object({ action: z.enum(["check", "install", "reload"]) }),
+    timeoutMs: MAX_TOOL_TIMEOUT_MS,
   }),
   tool({
     name: "browser_flow",
     title: "Flows",
-    description: `Saved flows replay a sequence of steps without you, so repeated work costs no tokens. "list": flows (for this site first). "run": replay one by name on a tab (vars fill {{placeholders}}); you get one short line per step and the page at the end. A flow can contain a hand-off step: the run pauses there and tells you what to do (something that cannot be automated: read a code, write a reply, decide); do it, then "resume" with the run id. If a step fails the run pauses too: fix the page or pass "replace" with a corrected step, then "resume"; a replaced step is saved into the flow. "record": start recording your own next steps on this tab under a name; "stop" saves them. "save": save the last N steps you already did here (last), optionally with hand-off steps added (hand). "show" lists a flow's steps, "delete" removes it. Steps are stored by label, never by ref, and typed passwords become {{placeholders}}. The user can also record and run flows from the Helm panel.`,
+    description: `Saved flows replay a sequence of steps without you, so repeated work costs no tokens. "run": replay one by name (vars fill its {{placeholders}}; each runs it once per set of values, for a list of things to enter or look up); you get one short line per step. A flow waits for what each step needs and follows tabs its steps open. "save": keep the last N steps you did here (last). "record": keep your next steps on this tab under a name; "stop" ends it. Steps are kept by what the page calls things, and typed passwords become {{placeholders}}. A flow can hold hand-off steps (hand) for what cannot be automated, such as reading a code: the run pauses there and tells you what to do; do it, then "resume". If a step fails the run pauses too: fix the page, or "resume" with replace (a corrected step, kept in the flow) or skip. "list": the flows, those for this site first. "show": the steps of one. "delete": remove one. The user can record and run flows in the Helm panel too.`,
     schema: z.object({
       action: z.enum(["list", "run", "resume", "record", "stop", "save", "show", "delete"]),
       name: z.string().max(FLOW_LIMITS.nameChars).optional().describe("The flow. Needed for run, record, save, show, delete."),
       tabId: tabId.optional(),
       vars: z.record(z.string(), z.string()).optional().describe('For "run": values for the flow\'s {{placeholders}}.'),
+      each: z
+        .array(z.record(z.string(), z.string()))
+        .min(1)
+        .max(FLOW_LIMITS.each)
+        .optional()
+        .describe('For "run": one set of values per run, e.g. [{"email":"a@x.com"},{"email":"b@x.com"}].'),
       run: z.string().optional().describe('For "resume": the run id a paused run gave you.'),
-      skip: z.boolean().optional().describe('For "resume": skip the step the run stopped at instead of retrying it.'),
+      skip: z
+        .union([z.boolean(), z.literal("always")])
+        .optional()
+        .describe('For "resume": go on without the failed step. "always": and pass it over in later runs when it is not there.'),
       replace: z
         .object({ tool: z.enum(FLOW_TOOLS), args: z.record(z.string(), z.unknown()) })
         .optional()

@@ -1,6 +1,7 @@
 import { type ApprovalDecision, DEMO_SPEEDS, type OverlayState, type UiMessage } from "../common/types.ts";
 import { abortCheck } from "./cancel.ts";
 import { deepElementFromPoint, OVERLAY_TAG, targetOf } from "./dom.ts";
+import { scrolling } from "./input.ts";
 import { nextFrame, sleep } from "./wait.ts";
 
 const isTop = window.top === window;
@@ -270,6 +271,15 @@ class Overlay {
     } else if (a.kind === "risky") {
       h.textContent = "Allow this action?";
       p.textContent = a.reason ?? "This looks like a purchase, transfer or deletion.";
+    } else if (a.kind === "close") {
+      h.textContent = `${who} wants to close this tab`;
+      p.textContent = "You opened this tab. It can be reopened from the Helm panel.";
+    } else if (a.kind === "download") {
+      h.textContent = `${who} wants to save a file`;
+      p.textContent = a.reason ?? "The file goes to your download folder.";
+    } else if (a.kind === "upload") {
+      h.textContent = `${who} wants to send files`;
+      p.textContent = a.reason ?? "The files come from this computer.";
     } else {
       h.textContent = "Sensitive site";
       p.textContent = a.reason ?? "This site is on your sensitive list.";
@@ -664,7 +674,7 @@ function inView(el: Element): boolean {
 export async function reveal(el: Element): Promise<void> {
   if (inView(el)) return;
   if (!overlay.demo) {
-    el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" as ScrollBehavior });
+    scrolling(el, () => el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" as ScrollBehavior }));
     return;
   }
   el.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });

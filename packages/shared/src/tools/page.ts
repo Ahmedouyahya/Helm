@@ -38,7 +38,8 @@ export const pageTools = [
   tool({
     name: "browser_find",
     title: "Find on page",
-    description: "Find elements by visible text (case-insensitive substring). Returns refs for matches, including non-interactive text.",
+    description:
+      "Find elements by visible text (case-insensitive substring). Returns refs for matches, including non-interactive text and text inside frames.",
     schema: z.object({
       text: z.string().min(1),
       tabId: tabId.optional(),

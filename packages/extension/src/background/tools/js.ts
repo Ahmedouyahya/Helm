@@ -1,12 +1,12 @@
 import { HelmError, shortUrl, truncate } from "@helm/shared";
 import { NAV_LOAD_TIMEOUT_MS } from "../core/config.ts";
 import { store } from "../core/store.ts";
+import { currentTab } from "../services/agent-tabs.ts";
 import { readHookLogs } from "../services/console.ts";
 import { bare, cookieScope, cookieUrl, guardSensitiveHosts, hostOf, receives, requireInScope } from "../services/cookies.ts";
 import { evalInTab } from "../services/eval.ts";
-import { getTab, sendStable, snapshotText, viewer, waitForLoad } from "../services/page.ts";
-import { lastUsedTab } from "../services/tabs.ts";
-import { ok, sleep } from "./common.ts";
+import { getTab, navCount, sendStable, snapshotText, viewer, waitForCommit, waitForLoad } from "../services/page.ts";
+import { guardScript, ok } from "./common.ts";
 import { byAction, say, type ToolSpecs } from "./types.ts";
 
 function fmtValue(v: unknown): string {
@@ -24,6 +24,7 @@ export const jsTools = {
     scope: "tab",
     caps: ["script"],
     async run(a, ctx) {
+      await guardScript(ctx, a.code, a.frameId);
       const v = await evalInTab(ctx.tabId, a.code, a.frameId ?? 0);
       const text = fmtValue(v);
       return ok(
@@ -39,6 +40,7 @@ export const jsTools = {
     scope: "tab",
     caps: ["script"],
     async run(a, ctx) {
+      if (a.js) await guardScript(ctx, a.js);
       const out: string[] = [];
       if (a.css !== undefined || a.remove) {
         await sendStable(ctx.tabId, 0, "injectCss", { css: a.css ?? "", remove: Boolean(a.remove) });
@@ -100,7 +102,7 @@ export const jsTools = {
       let url = a.url ?? a.cookie?.url;
       if (!url && !a.domain) {
         // default to the site of the tab Helm used last
-        const tabId = lastUsedTab();
+        const tabId = currentTab(ctx);
         if (tabId !== undefined) url = (await getTab(tabId).catch(() => null))?.url;
       }
       if (!url && !a.domain) throw new HelmError("INVALID_ARGS", "Give url or domain (no Helm tab to default to).");
@@ -290,14 +292,14 @@ async function restoreCheckpoint(cp: Checkpoint, tabId: number, agent: string, s
       return false;
     }
   })();
-  if (!sameOrigin) {
+  const go = async () => {
+    const before = navCount.get(tabId) ?? 0;
     await chrome.tabs.update(tabId, { url: cp.url });
-    await sleep(50, signal);
+    await waitForCommit(tabId, before, signal);
     await waitForLoad(tabId, NAV_LOAD_TIMEOUT_MS);
-  }
+  };
+  if (!sameOrigin) await go();
   await sendStable(tabId, 0, "storageLoad", { local: cp.local, session: cp.session });
-  await chrome.tabs.update(tabId, { url: cp.url });
-  await sleep(50, signal);
-  await waitForLoad(tabId, NAV_LOAD_TIMEOUT_MS);
+  await go();
   store.lastSnapshot.delete(tabId);
 }

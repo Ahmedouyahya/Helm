@@ -45,6 +45,7 @@ ss -ltnp | grep 8777
 
 - Is Helm enabled in the browser you are actually using? Loading it in Brave does not load it in Chrome or a different profile.
 - The extension ID is pinned. In `brave://extensions` → Helm → Details, the ID should match `EXTENSION_ID` in `packages/shared/src/identity.ts`. If it differs, the unpacked folder was changed or the manifest was edited; remove and load `packages/extension/dist` again.
+- Firefox: the bridge accepts it only after `npm run setup -- --firefox` and a restart of your agents; see [docs/FIREFOX.md](docs/FIREFOX.md).
 - Open the extension's service worker console: `brave://extensions` → Helm → **service worker**. Errors appear there.
 - Reload the extension after every `npm run build`.
 - Use the exact port: panel Settings and the bridge's `HELM_PORT` must match. Default is `8777`.
@@ -130,12 +131,12 @@ Another agent session holds a lease on that tab. Open your own tab (`browser_tab
 ### `EVAL_FAILED`
 
 - A syntax/runtime error in the script is returned with the page's stack.
-- A CSP that blocks eval is reported separately. With **auto deep mode** on, `browser_eval` attaches the debugger and retries through CDP automatically; otherwise it returns `EVAL_FAILED` with a hint - enable deep mode and retry (CDP evaluation bypasses CSP).
+- A CSP that blocks eval is reported separately. With **auto deep mode** on, `browser_eval` attaches the debugger and retries through CDP automatically; otherwise it returns `EVAL_FAILED` with a hint - enable deep mode and retry (CDP evaluation bypasses CSP). In Firefox, turn on **Settings → Scripts on strict pages** instead.
 - `chrome://`, the Web Store, and some browser-internal pages cannot be scripted at all.
 
 ### `NAVIGATION_FAILED` / page never settles
 
-The URL may be wrong, offline, or blocked by the network. Check with a normal tab. Increase `browser_wait_for` only when the page really is slow; the default post-action settle is 300 ms of DOM quiet with a 3 s cap.
+The URL may be wrong, offline, or blocked by the network. Check with a normal tab. Increase `browser_wait_for` only when the page really is slow; after an action Helm waits until nothing the action set off is pending, for 3 s at most.
 
 ### `EXPECT_FAILED`
 
@@ -181,7 +182,7 @@ Check the selector matches the part of the page that changes (the agent can test
 
 ### `npm run update` refuses to run
 
-It stops when the folder has local changes or the branch has no upstream. Commit or stash your changes and check out `main`. For a release download, replace the files with the new release instead.
+It stops when the folder has local changes or the branch has no upstream. Commit or stash your changes and check out `main`. For a release download, replace the files with the new release instead. **Update now** in the panel runs the same script and shows the same reason.
 
 ### Overlay does not appear
 
@@ -193,10 +194,16 @@ It stops when the folder has local changes or the branch has no upstream. Commit
 
 Reload the extension, close and reopen the side panel. Check the service worker console under `brave://extensions`. If the panel shows "v0.1.0" but you rebuilt, the browser is still running the old service worker.
 
+### An agent tab closed by itself
+
+Helm closes tabs an agent opened after 30 minutes without use and gives yours back. Reopen one from the panel's **Tabs** view, keep one open with its pin, or change the time under **Settings → Tabs**.
+
 ### Downloads or uploads fail
 
-- Uploads need **absolute** paths, maximum 50 MB per file, and may require deep mode.
+- Uploads need **absolute** paths (or `~/`), 46 MB in one call at most.
 - Downloads go through Chrome's normal download shelf; `browser_download {action:"list"}` shows what Helm saw. Check `brave://downloads`.
+- `DENIED` means the Uploads or Downloads setting says so (panel, **Settings → Files**), or you answered no.
+- "Nothing was attached" means the page opened no file chooser for that element and takes no drop there: name the page's own upload button or drop area.
 - The bridge will write a file to disk only when the tool call asked for that exact `path`; a refused path is reported in the result.
 
 ## Reset and uninstall
@@ -219,7 +226,7 @@ Then remove the extension from `brave://extensions` and restart your agent.
 
 ### `npm run e2e` cannot start a browser
 
-- It looks for `HELM_BROWSER`, then Brave, Chromium, Chrome.
+- It looks for `HELM_BROWSER`, then Brave, Chromium, Chrome. `npm run e2e:firefox` looks for `HELM_FIREFOX_BIN`, then Firefox.
 - Headless mode is the default. If the extension does not load headless on your build:
   ```bash
   HELM_E2E_HEADFUL=1 npm run e2e

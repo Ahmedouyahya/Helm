@@ -67,13 +67,34 @@ export function stopCapture(tabId: number): void {
 
 // ───────── idle tracking ─────────
 
-function begin(tabId: number, id: string): void {
+/** Scripts and styles on their way to each tab's page, and when the last one arrived. */
+const code = new Map<number, { pending: Map<string, number>; at: number }>();
+
+/**
+ * Is no script or stylesheet on its way to the page, and has none arrived for `quietMs`? A page that pulls
+ * its parts in by import() is still building itself, though its document names no missing file.
+ */
+export function codeArrived(tabId: number, quietMs = 100, now = Date.now()): boolean {
+  const c = code.get(tabId);
+  if (!c) return true;
+  for (const started of c.pending.values()) if (now - started < LONG_LIVED_MS) return false;
+  return now - c.at >= quietMs;
+}
+
+function begin(tabId: number, id: string, type?: string): void {
+  if (type === "script" || type === "stylesheet") {
+    const c = code.get(tabId) ?? { pending: new Map<string, number>(), at: 0 };
+    c.pending.set(id, Date.now());
+    code.set(tabId, c);
+  }
   let s = inflight.get(tabId);
   if (!s) inflight.set(tabId, (s = new Map()));
   s.set(id, Date.now());
   lastActivity.set(tabId, Date.now());
 }
 function end(tabId: number, id: string): void {
+  const c = code.get(tabId);
+  if (c?.pending.delete(id)) c.at = Date.now();
   inflight.get(tabId)?.delete(id);
   lastActivity.set(tabId, Date.now());
 }
@@ -87,6 +108,7 @@ export function isNetworkIdle(tabId: number, quietMs = 500, now = Date.now()): b
 export function forgetTab(tabId: number): void {
   inflight.delete(tabId);
   lastActivity.delete(tabId);
+  code.delete(tabId);
   logs.delete(tabId);
   cdpUnsub.get(tabId)?.();
   cdpUnsub.delete(tabId);
@@ -146,8 +168,10 @@ export function updateHeaderListeners(): void {
   if (want === headerListeners) return;
   headerListeners = want;
   if (want) {
-    chrome.webRequest.onSendHeaders.addListener(onSendHeaders, filter, ["requestHeaders", "extraHeaders"]);
-    chrome.webRequest.onHeadersReceived.addListener(onHeadersReceived, filter, ["responseHeaders", "extraHeaders"]);
+    // Chromium hides some headers unless asked for extraHeaders; Firefox shows them all and refuses the word
+    const extra = "EXTRA_HEADERS" in (chrome.webRequest.OnSendHeadersOptions ?? {}) ? (["extraHeaders"] as const) : [];
+    chrome.webRequest.onSendHeaders.addListener(onSendHeaders, filter, ["requestHeaders", ...extra]);
+    chrome.webRequest.onHeadersReceived.addListener(onHeadersReceived, filter, ["responseHeaders", ...extra]);
   } else {
     chrome.webRequest.onSendHeaders.removeListener(onSendHeaders);
     chrome.webRequest.onHeadersReceived.removeListener(onHeadersReceived);
@@ -161,7 +185,7 @@ export function initWebRequest(): void {
   chrome.webRequest.onBeforeRequest.addListener(
     (d) => {
       if (d.tabId < 0) return;
-      begin(d.tabId, d.requestId);
+      begin(d.tabId, d.requestId, d.type);
       if (recordWr(d.tabId)) {
         let postData: string | undefined;
         const raw = d.requestBody?.raw?.[0]?.bytes;

@@ -37,6 +37,29 @@ export interface FakeTab {
   mutedInfo?: { muted: boolean };
 }
 
+export interface FakeGroup {
+  id: number;
+  title: string;
+  windowId: number;
+  color?: string;
+}
+
+export interface FakeDownload {
+  id: number;
+  url: string;
+  finalUrl?: string;
+  filename: string;
+  referrer: string;
+  state: "in_progress" | "complete" | "interrupted";
+  danger: string;
+  error?: string;
+  bytesReceived: number;
+  totalBytes: number;
+  fileSize: number;
+  startTime: string;
+  byExtensionId?: string;
+}
+
 class FakeStorageArea {
   data: Record<string, unknown> = {};
   /** set to make the next get/set reject (quota, corruption) */
@@ -70,6 +93,8 @@ export type MessageResponder = (tabId: number, msg: unknown, opts?: { frameId?: 
 
 export function createChrome() {
   let nextTabId = 1;
+  let nextGroupId = 1;
+  const groups = new Map<number, FakeGroup>();
   const tabs = new Map<number, FakeTab>();
   const attached = new Set<number>();
   let responder: MessageResponder = () => {
@@ -140,10 +165,15 @@ export function createChrome() {
         getTabOrThrow(tabId);
         return responder(tabId, msg, opts);
       },
-      async group(): Promise<number> {
-        return 1;
+      async group(p: { tabIds: number[]; groupId?: number; createProperties?: { windowId?: number } }): Promise<number> {
+        const id = p.groupId ?? nextGroupId++;
+        if (!groups.has(id)) groups.set(id, { id, title: "", windowId: p.createProperties?.windowId ?? 1 });
+        for (const t of p.tabIds) getTabOrThrow(t).groupId = id;
+        return id;
       },
-      async ungroup(): Promise<void> {},
+      async ungroup(ids: number[]): Promise<void> {
+        for (const t of ids) getTabOrThrow(t).groupId = -1;
+      },
       async move(id: number): Promise<FakeTab> {
         return { ...getTabOrThrow(id) };
       },
@@ -164,19 +194,38 @@ export function createChrome() {
         return { id: 1 };
       },
       async update(): Promise<void> {},
-      async create(): Promise<{ id: number; tabs: FakeTab[] }> {
-        return { id: 2, tabs: [] };
+      /** window ids that are pop-ups */
+      popups: new Set<number>(),
+      async get(id: number): Promise<{ id: number; focused: boolean; type: string }> {
+        return { id, focused: chrome.windows.focused === id, type: chrome.windows.popups.has(id) ? "popup" : "normal" };
       },
-      async getAll(): Promise<{ id: number }[]> {
-        return [{ id: 1 }];
+      /** the window in front; 0 when the user is in another program */
+      focused: 1,
+      async create(p: { url?: string } = {}): Promise<{ id: number; tabs: FakeTab[] }> {
+        const id = Math.max(1, ...[...tabs.values()].map((t) => t.windowId)) + 1;
+        return { id, tabs: [{ ...fake.addTab({ url: p.url ?? "about:blank", windowId: id, active: true }) }] };
+      },
+      async getAll(): Promise<{ id: number; type: string; focused: boolean; incognito: boolean; tabs: FakeTab[] }[]> {
+        const ids = new Set([1, ...[...tabs.values()].map((t) => t.windowId)]);
+        return [...ids].map((id) => ({
+          id,
+          type: chrome.windows.popups.has(id) ? "popup" : "normal",
+          focused: chrome.windows.focused === id,
+          incognito: false,
+          tabs: [...tabs.values()].filter((t) => t.windowId === id).map((t) => ({ ...t })),
+        }));
       },
       onFocusChanged: new FakeEvent(),
       onRemoved: new FakeEvent(),
     },
     tabGroups: {
-      async update(): Promise<void> {},
-      async query(): Promise<unknown[]> {
-        return [];
+      async update(id: number, p: { title?: string; color?: string }): Promise<void> {
+        Object.assign(groups.get(id) ?? {}, p);
+      },
+      async query(q: { windowId?: number; title?: string } = {}): Promise<FakeGroup[]> {
+        return [...groups.values()].filter(
+          (g) => (q.windowId === undefined || g.windowId === q.windowId) && (q.title === undefined || g.title === q.title),
+        );
       },
     },
     storage: {
@@ -226,6 +275,9 @@ export function createChrome() {
       onCompleted: new FakeEvent(),
       onHistoryStateUpdated: new FakeEvent(),
       onDOMContentLoaded: new FakeEvent(),
+      onBeforeNavigate: new FakeEvent(),
+      onErrorOccurred: new FakeEvent(),
+      onCreatedNavigationTarget: new FakeEvent(),
     },
     webRequest: {
       onBeforeRequest: new FakeEvent(),
@@ -281,13 +333,34 @@ export function createChrome() {
       },
     },
     downloads: {
-      async download(): Promise<number> {
-        return 1;
+      items: [] as FakeDownload[],
+      /** what download() was asked for */
+      asked: [] as { url: string; filename?: string }[],
+      async download(p: { url: string; filename?: string }): Promise<number> {
+        chrome.downloads.asked.push(p);
+        const name = p.filename ?? p.url.split("/").pop();
+        return fake.addDownload({ url: p.url, filename: `/home/u/Downloads/${name}`, byExtensionId: "testextensionid" }).id;
       },
-      async search(): Promise<unknown[]> {
-        return [];
+      async search(q: { id?: number; startedAfter?: string } = {}): Promise<FakeDownload[]> {
+        return chrome.downloads.items
+          .filter((d) => (q.id === undefined || d.id === q.id) && (!q.startedAfter || d.startTime >= q.startedAfter))
+          .reverse()
+          .map((d) => ({ ...d }));
       },
-      onChanged: new FakeEvent(),
+      async pause(): Promise<void> {},
+      async resume(): Promise<void> {},
+      async cancel(id: number): Promise<void> {
+        const d = chrome.downloads.items.find((x) => x.id === id);
+        if (d?.state === "in_progress") Object.assign(d, { state: "interrupted", error: "USER_CANCELED" });
+      },
+      removed: [] as number[],
+      async removeFile(id: number): Promise<void> {
+        chrome.downloads.removed.push(id);
+      },
+      show(): void {},
+      onCreated: new FakeEvent<[FakeDownload]>(),
+      onChanged: new FakeEvent<[{ id: number }]>(),
+      onDeterminingFilename: new FakeEvent<[FakeDownload, (s?: { filename: string }) => void]>(),
     },
     history: {
       async search(): Promise<unknown[]> {
@@ -311,6 +384,25 @@ export function createChrome() {
 
   const fake = {
     chrome,
+    groups,
+    addDownload(p: Partial<FakeDownload> = {}): FakeDownload {
+      const d: FakeDownload = {
+        id: chrome.downloads.items.length + 1,
+        url: "https://example.com/report.pdf",
+        filename: "/home/u/Downloads/report.pdf",
+        referrer: "",
+        state: "complete",
+        danger: "safe",
+        bytesReceived: 2048,
+        totalBytes: 2048,
+        fileSize: 2048,
+        startTime: new Date().toISOString(),
+        ...p,
+      };
+      chrome.downloads.items.push(d);
+      chrome.downloads.onCreated.dispatch({ ...d });
+      return d;
+    },
     ev,
     tabs,
     attached,

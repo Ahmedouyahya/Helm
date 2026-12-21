@@ -2,20 +2,26 @@ import { HelmError, toErrorShape } from "@helm/shared";
 import { type ApprovalDecision, DEMO_SPEEDS, type PanelMessage, TICK_MAX_MS, type UiMessage } from "../common/types.ts";
 import { handBack, setPaused, setTakeover, updateBadge } from "./control.ts";
 import { connect, reconnect, setHandlers } from "./core/bridge-link.ts";
+import { sessionReady } from "./core/carry.ts";
 import { forgetTabDocs } from "./core/documents.ts";
+import { openPanelOnClick } from "./core/firefox.ts";
 import { initTabLifecycle, onTabClosed } from "./core/lifecycle.ts";
 import { store } from "./core/store.ts";
 import { abortAll, cancelCall, handleCall } from "./executor/index.ts";
-import { panelRequest } from "./panel-rpc.ts";
+import { panelRequest, rearmRecorders } from "./panel-rpc.ts";
+import { tidyTabs } from "./services/agent-tabs.ts";
 import { decide, onNotificationButton } from "./services/approvals.ts";
 import { initCdpEvents } from "./services/cdp.ts";
 import { initDeep, resyncDeep } from "./services/deep/lifecycle.ts";
-import { forgetFlowTab, isRecording, onUserNavigate, onUserStep } from "./services/flows.ts";
+import { endRepeats, followProgress, initDownloads, resumeDownloads, syncFolder } from "./services/downloads.ts";
+import { onPageCopy, onPageOpen } from "./services/effects.ts";
+import { forgetFlowTab, isRecording, onTabOpened, onUserNavigate, onUserStep, type UserStep } from "./services/flows.ts";
 import { noteAnnounced } from "./services/memory.ts";
 import { forgetTab, initWebRequest, updateHeaderListeners } from "./services/network.ts";
 import { forgetTabPages, send } from "./services/page.ts";
 import { forgetTabState, initTabListeners, syncOverlays } from "./services/tabs.ts";
-import { forgetWatchTab, onWatchEvent, rearmWatches } from "./services/watch.ts";
+import { updateTick } from "./services/update.ts";
+import { forgetWatchTab, onWatchEvent, rearmAllWatches, rearmWatches } from "./services/watch.ts";
 
 /**
  * Composition root of the service worker: registers every listener (synchronously, as MV3
@@ -29,6 +35,7 @@ initTabListeners();
 initWebRequest();
 initCdpEvents();
 initDeep();
+initDownloads();
 setHandlers({
   call: handleCall,
   cancel: cancelCall,
@@ -44,29 +51,33 @@ onTabClosed(forgetTab);
 store.onChange(() => syncOverlays());
 
 chrome.runtime.onInstalled.addListener(() => {
-  void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  if (chrome.sidePanel) openPanelOnClick();
 });
 chrome.runtime.onStartup.addListener(() => void connect());
-void chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+openPanelOnClick();
 
 void chrome.alarms.create("helm-keepalive", { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((a) => {
-  if (a.name === "helm-keepalive") void connect();
+  if (a.name !== "helm-keepalive") return;
+  void connect();
+  void updateTick().catch(() => {});
+  void store.ready.then(() => tidyTabs()).catch((e) => console.warn("[helm] could not tidy tabs", e));
 });
 
 chrome.commands?.onCommand.addListener((cmd) => {
   if (cmd === "toggle-pause") setPaused(!store.paused);
 });
 
-chrome.notifications?.onButtonClicked.addListener(onNotificationButton);
+chrome.notifications?.onButtonClicked?.addListener(onNotificationButton);
 chrome.notifications?.onClicked.addListener((id) => {
   if (id.startsWith("helm-approval-")) {
     const a = store.approvals.get(id.replace(/^helm-approval-/, ""));
-    if (a) void chrome.tabs.update(a.tabId, { active: true }).catch(() => {});
+    if (a && a.tabId >= 0) void chrome.tabs.update(a.tabId, { active: true }).catch(() => {});
   }
 });
 
 store.onChange(updateBadge);
+store.onChange(followProgress);
 
 // ───────── content-script UI (overlay pill & claim card) ─────────
 
@@ -111,30 +122,49 @@ chrome.runtime.onMessage.addListener((msg: { helmTarget?: number; target?: unkno
   noteAnnounced(sender.tab.id, msg.target);
 });
 
+// ───────── new tabs and copies a page asks for while the agent acts on it (services/effects.ts) ─────────
+
+chrome.runtime.onMessage.addListener((msg: { helmOpen?: number; helmCopy?: number; url?: unknown; text?: unknown }, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || sender.tab?.id === undefined) return;
+  if (msg?.helmOpen === 1) onPageOpen(sender.tab.id, msg.url);
+  if (msg?.helmCopy !== 1) return;
+  void onPageCopy(sender.tab.id, msg.text).then(reply);
+  return true;
+});
+
 // ───────── watched pages (browser_watch) ─────────
 
-chrome.runtime.onMessage.addListener((msg: { helmWatch?: number; id?: unknown; lines?: unknown; more?: unknown }, sender) => {
-  if (msg?.helmWatch !== 1 || sender.id !== chrome.runtime.id || sender.tab?.id === undefined || sender.frameId !== 0) return;
-  void onWatchEvent(sender.tab.id, sender.tab.url, msg.id, msg.lines, msg.more);
-});
+chrome.runtime.onMessage.addListener(
+  (msg: { helmWatch?: number; id?: unknown; lines?: unknown; more?: unknown; seen?: unknown }, sender) => {
+    if (msg?.helmWatch !== 1 || sender.id !== chrome.runtime.id || sender.tab?.id === undefined || sender.frameId !== 0) return;
+    void onWatchEvent(sender.tab.id, sender.tab.url, msg.id, msg.lines, msg.more, msg.seen);
+  },
+);
 // a reload or navigation takes the page's watcher (and a flow recorder) with it
 chrome.webNavigation.onCompleted.addListener((d) => {
   if (d.frameId !== 0) return;
   void rearmWatches(d.tabId);
-  if (isRecording(d.tabId)) void send(d.tabId, 0, "record", { on: true }).catch(() => {});
+});
+// frames too: what the user does inside one is a step like any other
+for (const event of [chrome.webNavigation.onDOMContentLoaded, chrome.webNavigation.onCompleted])
+  event.addListener((d) => {
+    if (isRecording(d.tabId)) void send(d.tabId, d.frameId, "record", { on: true }).catch(() => {});
+  });
+chrome.tabs.onCreated.addListener((t) => {
+  if (t.id !== undefined) onTabOpened(t.id, t.openerTabId);
 });
 
 // ───────── flows recorded by the user (panel → Flows → Record) ─────────
 
 chrome.runtime.onMessage.addListener((msg: { helmRecord?: number; step?: unknown }, sender) => {
   if (msg?.helmRecord !== 1 || sender.id !== chrome.runtime.id || sender.tab?.id === undefined) return;
-  const s = msg.step as Parameters<typeof onUserStep>[1] | undefined;
+  const s = msg.step as UserStep | undefined;
   if (s && typeof s.kind === "string") onUserStep(sender.tab.id, s);
 });
 // an address the user typed (or a bookmark) while recording is a navigation step; link clicks are already clicks
 chrome.webNavigation.onCommitted.addListener((d) => {
-  if (d.frameId === 0 && ["typed", "auto_bookmark", "generated"].includes(d.transitionType) && isRecording(d.tabId))
-    onUserNavigate(d.tabId, d.url);
+  const went = ["typed", "auto_bookmark", "generated"].includes(d.transitionType) || d.transitionQualifiers?.includes("forward_back");
+  if (d.frameId === 0 && went && isRecording(d.tabId)) onUserNavigate(d.tabId, d.url);
 });
 
 // ───────── side panel ─────────
@@ -163,7 +193,7 @@ chrome.runtime.onConnect.addListener((port) => {
 // ───────── test hook ─────────
 // Only E2E builds (HELM_E2E=1, dist-e2e) expose internals to the harness; production builds drop this block.
 if (__HELM_E2E__)
-  (globalThis as unknown as { __helm: unknown }).__helm = { store, setPaused, setTakeover, decide, reconnect, panelRequest };
+  (globalThis as unknown as { __helm: unknown }).__helm = { store, setPaused, setTakeover, decide, reconnect, panelRequest, tidyTabs };
 
 // ───────── boot ─────────
 
@@ -171,8 +201,16 @@ void (async () => {
   await store.ready;
   await resyncDeep();
   updateHeaderListeners();
+  syncFolder();
+  void endRepeats();
+  void resumeDownloads();
   updateBadge();
   store.changed();
   void connect();
   syncOverlays();
+  if (await sessionReady) {
+    // the open pages still hold the listeners of the copy before the reload
+    void rearmAllWatches();
+    void rearmRecorders();
+  }
 })();

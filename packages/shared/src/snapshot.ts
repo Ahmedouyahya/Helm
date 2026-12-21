@@ -20,6 +20,8 @@ export interface PageSnapshot {
   nodes: SnapNode[];
   /** count of candidates that were dropped by the cap */
   truncated: number;
+  /** the HTTP status the page came with, when it was an error */
+  status?: number;
   /** ms the content script spent building it */
   ms?: number;
   /** cross-origin/child frames the SW should append (filled in by SW) */
@@ -59,7 +61,9 @@ const ATTR_ORDER = [
   "options",
 ];
 const ATTR_RANK = new Map(ATTR_ORDER.map((k, i) => [k, i]));
-const rank = (k: string) => ATTR_RANK.get(k) ?? ATTR_ORDER.length;
+/** "in" (the row or card of one of several elements of the same name) always comes last. */
+const rank = (k: string) => (k === "in" ? ATTR_ORDER.length + 1 : (ATTR_RANK.get(k) ?? ATTR_ORDER.length));
+const IN = / in="(?:[^"\\]|\\.)*"$/;
 
 /**
  * Quote page-supplied text for a snapshot line. Line breaks of every kind become spaces,
@@ -117,6 +121,7 @@ export function formatSnapshot(s: PageSnapshot, opts: FormatOptions = {}): strin
   if (opts.header !== false) {
     lines.push(`URL: ${s.url}`);
     lines.push(`Title: ${s.title || "(untitled)"}`);
+    if (s.status) lines.push(`Status: HTTP ${s.status} (the server answered with an error page)`);
     lines.push(`Viewport: ${s.viewport.width}×${s.viewport.height} · scroll ${Math.round(s.scroll.y)}/${Math.round(s.scroll.maxY)}`);
     if (opts.tabs) lines.push(formatTabs(opts.tabs));
     lines.push("");
@@ -183,7 +188,7 @@ export function diffSnapshots(before: string, after: string): string {
     if (prev === undefined) {
       out.push(`+ ${line.trim()}`);
       added++;
-    } else if (prev !== line) {
+    } else if (prev !== line && prev.replace(IN, "") !== line.replace(IN, "")) {
       out.push(`~ ${line.trim()}\n    was: ${prev.trim().replace(/^\[[^\]]+\]\s*/, "")}`);
       changed++;
     }
