@@ -67,5 +67,4 @@ if (problem) {
 }
 console.log(`
 ✓ Helm ${before} → ${version()}
-  1. Reload the extension: the Helm panel offers it, or ask your agent to call browser_update {action:"reload"}.
-  2. Restart your agent so it starts the new bridge.`);
+  Nothing else to do: the extension and the running bridges load it by themselves as soon as they are idle.`);

@@ -27,7 +27,7 @@ import { scrubSecrets, secretsReady } from "../services/secrets.ts";
 import { defaultTab, syncOverlays } from "../services/tabs.ts";
 import { takeActedOn } from "../tools/common.ts";
 import { REGISTRY } from "../tools/index.ts";
-import { type Ctx, capsOf, type HandlerResult, type Phrase, phraseFor, type Spec, scopeOf } from "../tools/types.ts";
+import { type Ctx, capsOf, changesOf, type HandlerResult, type Phrase, phraseFor, type Spec, scopeOf } from "../tools/types.ts";
 import { finishResult } from "./result.ts";
 import { TabQueue } from "./tab-queue.ts";
 
@@ -54,6 +54,8 @@ interface LiveCall {
   tabId?: number;
 }
 
+const PROGRESS_EVERY_MS = 300;
+
 const live = new Map<string, LiveCall>();
 const queue = new TabQueue();
 
@@ -63,7 +65,7 @@ export function handleCall(frame: CallFrame, link: Link): void {
   const ctrl = new AbortController();
   live.set(frame.id, { ctrl });
   const args = isRecord(frame.args) ? frame.args : {};
-  void execute(frame.tool, args, { id: frame.id, session: frame.session, signal: ctrl.signal }).then(
+  void execute(frame.tool, args, { id: frame.id, session: frame.session, signal: ctrl.signal, progress: teller(frame.id, link) }).then(
     (res) =>
       link.send({
         type: "result",
@@ -75,9 +77,27 @@ export function handleCall(frame: CallFrame, link: Link): void {
   );
 }
 
+/** Tell the bridge what a call is doing now, a few times a second at most: the last words count. */
+function teller(id: string, link: Link): (text: string) => void {
+  let at = 0;
+  let next = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const send = () => {
+    at = Date.now();
+    timer = undefined;
+    if (live.has(id)) link.send({ type: "progress", id, text: next });
+  };
+  return (text) => {
+    next = scrubSecrets(text);
+    const wait = at + PROGRESS_EVERY_MS - Date.now();
+    if (wait <= 0) send();
+    else if (!timer) timer = setTimeout(send, wait);
+  };
+}
+
 /** The bridge gave up on a call (timeout or the agent cancelled it). */
 export function cancelCall(id: string): void {
-  live.get(id)?.ctrl.abort(new HelmError("TIMEOUT", "The agent's call timed out and was cancelled."));
+  live.get(id)?.ctrl.abort(new HelmError("TIMEOUT", "The agent cancelled this call, or it took too long."));
 }
 
 /** Stop button / takeover: everything in flight ends now. */
@@ -102,6 +122,8 @@ export interface ExecOpts {
   parent?: string;
   /** the caller's signal (bridge call or parent batch) */
   signal?: AbortSignal;
+  /** hears what the call is doing while it runs */
+  progress?: (text: string) => void;
   /** batch steps run inside the batch's queue turn and default to its tab */
   tabId?: number;
 }
@@ -150,9 +172,9 @@ export async function execute(tool: string, rawArgs: Record<string, unknown>, op
 
     let guardNote = "";
     let from = url;
-    const caps = capsOf(spec, args);
+    const needs = { deep: def.deep, caps: capsOf(spec, args), changes: changesOf(spec, def, args) };
     const runIt = async (): Promise<HandlerResult> => {
-      if (tabId >= 0 && !spec.claim) await preflight(tabId, def, caps, opts.session, agent, signal);
+      if (tabId >= 0 && !spec.claim) await preflight(tabId, needs, opts.session, agent, signal);
       // an earlier call queued on this tab may have navigated it since this one was resolved
       if (tabId >= 0) url = (await chrome.tabs.get(tabId).catch(() => null))?.url ?? url;
       from = url;
@@ -297,14 +319,13 @@ async function resolveTab(
 /** In the tab's turn, right before the handler: the page and its state may have changed while queued. */
 async function preflight(
   tabId: number,
-  def: ToolDef,
-  caps: readonly Capability[],
+  needs: { deep: ToolDef["deep"]; caps: readonly Capability[]; changes: boolean },
   session: SessionInfo | undefined,
   agent: string,
   signal: AbortSignal,
 ): Promise<void> {
   const tab = await getTab(tabId);
-  await enforce({ moment: "before", tabId, url: tab.url, caps, deep: def.deep, session: session?.id, agent, signal });
+  await enforce({ moment: "before", tabId, url: tab.url, ...needs, session: session?.id, agent, signal });
   renewLease(tabId, session, agent);
   const m = store.meta(tabId);
   if (!m.agent) m.agent = agent;
@@ -344,6 +365,7 @@ function makeCtx(
     summary: (s) => {
       store.updateActivity(activity.id, { summary: s });
       store.setRunning(opts.id, { summary: s });
+      opts.progress?.(s);
     },
     run: (t, a) => {
       if (signal.aborted) return Promise.reject(asHelmError(signal.reason));

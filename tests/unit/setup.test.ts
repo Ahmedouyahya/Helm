@@ -135,28 +135,28 @@ describe("setup script", () => {
     expect(out).toContain('"HELM_FIREFOX": "1"');
   });
 
-  it("quickstart does not take another browser's connection for Firefox", async () => {
+  // each case starts programs of its own, so each has its own time limit
+  const brave = { extension: true, browser: "Brave", firefox: true };
+  const fox = { extension: true, browser: "Firefox", firefox: true };
+  it.each([
+    { what: "a bridge from before Firefox support", health: { extension: true }, browser: "firefox", loaded: false, refuses: true },
+    { what: "Brave", health: brave, browser: "firefox", loaded: false, refuses: false },
+    { what: "Brave", health: brave, browser: "brave", loaded: true, refuses: false },
+    { what: "Firefox", health: fox, browser: "firefox", loaded: true, refuses: false },
+    { what: "Firefox", health: fox, browser: "brave", loaded: false, refuses: false },
+  ])("quickstart for $browser, with the connection held by $what", async ({ health, browser, loaded, refuses }) => {
     const quick = join(import.meta.dirname, "../../scripts/quickstart.mjs");
-    let health: object = {};
     const server = createServer((_q, r) => r.end(JSON.stringify(health)));
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-    const port = String((server.address() as AddressInfo).port);
-    const go = async (browser: string) => {
+    try {
+      const port = String((server.address() as AddressInfo).port);
       const args = ["--client", "print", "--no-build", "--no-open", "--no-wait", "--browser", browser, "--port", port];
-      return (await promisify(execFile)(process.execPath, [quick, ...args], { env: sealed() })).stdout;
-    };
-    // a bridge from before Firefox support, held by a Chromium browser
-    health = { extension: true };
-    const old = await go("firefox");
-    expect(old).not.toContain("already loaded");
-    expect(old).toContain("does not accept Firefox");
-    health = { extension: true, browser: "Brave", firefox: true };
-    expect(await go("firefox")).not.toMatch(/already loaded|does not accept/);
-    expect(await go("brave")).toContain("already loaded");
-    health = { extension: true, browser: "Firefox", firefox: true };
-    expect(await go("firefox")).toContain("already loaded");
-    expect(await go("brave")).not.toContain("already loaded");
-    server.close();
+      const { stdout } = await promisify(execFile)(process.execPath, [quick, ...args], { env: sealed() });
+      expect(stdout.includes("already loaded")).toBe(loaded);
+      expect(stdout.includes("does not accept Firefox")).toBe(refuses);
+    } finally {
+      server.close();
+    }
   });
 
   it("dry run writes nothing", () => {

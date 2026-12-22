@@ -64,17 +64,84 @@ describe("looking for updates", () => {
   });
   afterEach(() => void vi.unstubAllGlobals());
 
-  it("asks GitHub on its own only when the user turned that on, and then once a day", async () => {
+  const HOUR = 3600_000;
+
+  it("asks GitHub every few hours, and never when the user turned that off", async () => {
+    store.settings.updates = "off";
     await update.updateTick();
     expect(github).not.toHaveBeenCalled();
     store.settings.updates = "notify";
     const now = Date.now();
     await update.updateTick(now);
-    await update.updateTick(now + 3600_000);
+    await update.updateTick(now + 5 * HOUR);
     expect(github).toHaveBeenCalledTimes(1);
     expect(store.update.latest).toBe("9.0.0");
-    await update.updateTick(now + 25 * 3600_000);
+    await update.updateTick(now + 7 * HOUR);
     expect(github).toHaveBeenCalledTimes(2);
+  });
+
+  it("is automatic unless the user chose something else, also where the old default was saved", async () => {
+    const { migrateSettings } = await import(`${SRC}/core/store.ts`);
+    expect(store.settings.updates).toBe("auto");
+    expect(migrateSettings({ updates: "off", port: 9000 })).toMatchObject({ updates: "auto", port: 9000 });
+    expect(migrateSettings({ updates: "notify" }).updates).toBe("notify");
+    // turned off after that, it stays off
+    expect(migrateSettings({ updates: "off", rev: 1 }).updates).toBe("off");
+  });
+
+  it("asks again soon when a new version could not be installed yet", async () => {
+    const now = Date.now();
+    // no bridge is connected here
+    await update.updateTick(now);
+    expect(store.update).toMatchObject({ latest: "9.0.0" });
+    expect(store.update.installing).toBeFalsy();
+    await update.updateTick(now + 5 * 60_000);
+    expect(github).toHaveBeenCalledTimes(1);
+    await update.updateTick(now + 16 * 60_000);
+    expect(github).toHaveBeenCalledTimes(2);
+  });
+
+  describe("a new build on disk", () => {
+    const reload = vi.fn();
+    const port = {} as chrome.runtime.Port;
+    /** Did a tick at this time reload the extension? */
+    const loads = async (now = Date.now()) => {
+      reload.mockClear();
+      (chrome.runtime as unknown as { reload(): void }).reload = reload;
+      await update.updateTick(now);
+      await new Promise((r) => setTimeout(r, 450));
+      return reload.mock.calls.length > 0;
+    };
+    beforeEach(() => {
+      build = `next-${Math.random()}`;
+    });
+
+    it("is loaded by itself when nobody uses Helm, once", async () => {
+      expect(await loads()).toBe(true);
+      // it did not become the running one: not over and over
+      expect(await loads()).toBe(false);
+      build = "yet another";
+      expect(await loads()).toBe(true);
+    });
+
+    it("waits for the panel and the assistant's chat, but not forever", async () => {
+      const now = Date.now();
+      store.panels.add(port);
+      store.panelAt = now;
+      expect(await loads(now + 60_000)).toBe(false);
+      await chrome.storage.session.set({ assistantChat: { items: [{}], at: now } });
+      expect(await loads(now + 11 * 60_000)).toBe(false);
+      expect(await loads(now + 9 * HOUR)).toBe(true);
+    });
+
+    it("waits for a running call, and stays a button when updates are not automatic", async () => {
+      store.setRunning("r", { tool: "browser_read", summary: "Reading", started: Date.now() });
+      expect(await loads()).toBe(false);
+      store.clearRunning("r");
+      store.settings.updates = "notify";
+      expect(await loads()).toBe(false);
+      expect(store.update.ready).toBe(true);
+    });
   });
 
   it("notices a newer build in its own folder without asking anybody", async () => {

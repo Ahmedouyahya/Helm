@@ -84,6 +84,8 @@ function tabLine(t: chrome.tabs.Tab, session?: string): string {
   return `[${id}] ${truncate(t.title || "(untitled)", 70)} - ${shortUrl(t.url ?? "", 80)}${flags.length ? `  (${flags.join(", ")})` : ""}`;
 }
 
+const HOUR_MS = 3600_000;
+
 export const tabTools = {
   browser_tabs: {
     describe: say("Listing tabs", "Listed tabs"),
@@ -196,18 +198,21 @@ export const tabTools = {
       }
       await confirmSameSite(a.tabId, tab.url);
       const m = store.meta(a.tabId);
-      m.grantOnce = true;
+      const site = siteOf(tab.url);
+      const hour = decision === "hour" && site !== null;
+      if (hour) store.hourGrants.set(site, Date.now() + HOUR_MS);
+      // the hour ends for this tab too
+      else m.grantOnce = true;
       m.agent = ctx.agent;
       m.lastUsed = Date.now();
       m.since = Date.now();
       if (ctx.session) m.lease = { session: ctx.session.id, agent: ctx.agent, at: Date.now() };
-      const site = siteOf(tab.url);
       if (decision === "always" && site) store.grants.add(site);
       store.changed();
       await injectHooks(a.tabId);
       await pushOverlay(a.tabId, true);
       return ok(
-        `Granted (${decision === "always" ? "always for this site" : "this tab"}). It is the user's: when you are done, give it back with browser_tab_close {keep:[${a.tabId}]}.\n\n${await snapshotText(a.tabId, { seenBy: viewer(ctx) })}`,
+        `Granted (${decision === "always" ? "always for this site" : hour ? "this site, for one hour" : "this tab"}). It is the user's: when you are done, give it back with browser_tab_close {keep:[${a.tabId}]}.\n\n${await snapshotText(a.tabId, { seenBy: viewer(ctx) })}`,
         `Got access to ${shortUrl(tab.url ?? "")}`,
       );
     },
@@ -216,6 +221,7 @@ export const tabTools = {
   browser_tab_focus: {
     describe: (a) => say(`Focusing tab ${a.tabId}`, `Focused tab ${a.tabId}`),
     scope: "tab",
+    changes: false,
     async run(_a, ctx) {
       const t = await getTab(ctx.tabId);
       await chrome.tabs.update(ctx.tabId, { active: true });
@@ -230,6 +236,7 @@ export const tabTools = {
       return a.all ? say("Closing the agent's tabs", "Closed the agent's tabs") : say("Handing tabs over", "Handed tabs over");
     },
     scope: (a) => (a.tabId !== undefined ? "tab" : "none"),
+    changes: false,
     // a call takes over a quiet tab before it runs; whose tab this is has to be asked first
     claim: true,
     async run(a, ctx) {
@@ -284,6 +291,7 @@ export const tabTools = {
   browser_tab_update: {
     describe: (a) => say(`Updating tab ${a.tabId ?? ""}`.trim(), `Updated tab ${a.tabId ?? ""}`.trim()),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const out: string[] = [];
       if (a.pinned !== undefined || a.muted !== undefined) {
@@ -320,6 +328,7 @@ export const tabTools = {
   browser_tab_move: {
     describe: (a) => say(`Moving tab ${a.tabId}`, `Moved tab ${a.tabId}`),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const moved = await chrome.tabs.move(ctx.tabId, { index: a.index ?? -1, ...(a.windowId ? { windowId: a.windowId } : {}) });
       const m = Array.isArray(moved) ? moved[0] : moved;
@@ -435,6 +444,7 @@ export const tabTools = {
   browser_deep_mode: {
     describe: (a) => (a.enable ? say("Enabling deep mode", "Enabled deep mode") : say("Disabling deep mode", "Disabled deep mode")),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       if (!a.enable) {
         await disableDeep(ctx.tabId);

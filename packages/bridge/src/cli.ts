@@ -25,6 +25,7 @@ Usage: node packages/bridge/dist/index.js [options]
 
 Env: HELM_PORT, HELM_TOKEN (optional shared secret), HELM_EXTENSION_ID (extra allowed id, comma-separated;
      a Firefox install's UUID accepts just that install),
+     HELM_CONFIG_DIR (where the secret shared with the extension is kept, default ~/.config/helm),
      HELM_LOG_LEVEL (debug|info|warn|error), HELM_AGENT_LABEL (label shown in the panel)`;
 }
 

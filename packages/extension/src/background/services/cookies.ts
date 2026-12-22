@@ -1,6 +1,7 @@
 import { HelmError } from "@helm/shared";
 import { store } from "../core/store.ts";
 import { enforce } from "../policy/enforce.ts";
+import { readOnlyVerdict } from "../policy/rules.ts";
 
 /**
  * Cookies bypass tabs, so they get the tab consent model explicitly. The scope is the hosts of tabs
@@ -25,7 +26,7 @@ export async function cookieScope(): Promise<ScopeHost[]> {
       /* not a web page */
     }
   }
-  for (const o of store.grants) {
+  for (const o of store.grantedSites()) {
     try {
       out.push({ host: new URL(o).hostname.toLowerCase() });
     } catch {
@@ -33,6 +34,11 @@ export async function cookieScope(): Promise<ScopeHost[]> {
     }
   }
   return out;
+}
+
+function readOnlyError(host: string): HelmError {
+  const v = readOnlyVerdict(host);
+  return new HelmError(v.code, v.message, v.hint);
 }
 
 export const bare = (d: string) => d.replace(/^\./, "").toLowerCase();
@@ -62,6 +68,19 @@ export async function guardSensitiveHosts(hosts: Iterable<string>, scope: ScopeH
       signal,
       reason: `Cookies of ${raw} (on your sensitive-sites list).`,
     });
+  }
+}
+
+/** Cookies of a read-only site stay as they are, also those a parent domain shares with it. */
+export function requireWritable(cookies: Iterable<Pick<chrome.cookies.Cookie, "domain"> & { hostOnly?: boolean }>): void {
+  for (const c of cookies) {
+    const host = bare(c.domain);
+    const site = store.isReadOnly(`https://${host}/`)
+      ? host
+      : c.hostOnly
+        ? undefined
+        : store.settings.readOnlySites.map((p) => bare(p.replace(/^\*\./, ""))).find((p) => p !== host && within(p, host));
+    if (site) throw readOnlyError(site);
   }
 }
 

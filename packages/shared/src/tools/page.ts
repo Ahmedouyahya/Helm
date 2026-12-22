@@ -19,13 +19,27 @@ export const pageTools = [
     name: "browser_read",
     title: "Read text",
     description:
-      "Readable text of the page (prefers <main>) or of one element, normalized and capped (default 20k chars). Best for research/reading; use browser_snapshot to act.",
-    schema: z.object({
-      tabId: tabId.optional(),
-      ref: ref.optional(),
-      selector: z.string().optional(),
-      maxChars: z.number().int().min(100).max(200_000).optional(),
-    }),
+      'Readable text of the page (prefers <main>) or of one element, normalized and capped (default 20k chars). Best for research/reading; use browser_snapshot to act. as:"order" keeps the text under a name: in a saved flow, steps after it that used the value get {{order}}, read afresh on every run.',
+    schema: z
+      .object({
+        tabId: tabId.optional(),
+        ref: ref.optional(),
+        selector: z.string().optional(),
+        maxChars: z.number().int().min(100).max(200_000).optional(),
+        as: z
+          .string()
+          .regex(/^[\w.-]{1,40}$/)
+          .optional()
+          .describe("Name for the value read. Needs ref, selector or match; waits up to 8 s for it."),
+        match: z
+          .string()
+          .min(1)
+          .max(200)
+          .optional()
+          .describe('With as: a regular expression; the value is its first group, e.g. "Order #(\\d+)".'),
+      })
+      .refine((a) => a.as === undefined || Boolean(a.ref || a.selector || a.match), "as needs ref, selector or match")
+      .refine((a) => a.match === undefined || a.as !== undefined, "match needs as"),
     readOnly: true,
   }),
   tool({

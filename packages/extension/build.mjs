@@ -1,11 +1,12 @@
 // Builds the MV3 extension: esbuild for the worker/content/offscreen, Vite for the React panel.
 // One bundle serves both browser families; only the manifest differs. dist/ is for Chromium, dist-firefox/ for Firefox.
 // Watch mode writes one of them: --watch for Chromium, --watch --firefox for Firefox.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { context, build as esbuild } from "esbuild";
+import { userToken, writePair } from "../../scripts/pair.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** HELM_E2E=1 builds a test copy into dist-e2e: it exposes the __helm hook and waits for the harness to set a port. */
@@ -150,6 +151,7 @@ function writeFirefox() {
   cpSync(dist, firefoxOut, { recursive: true });
   for (const f of ["offscreen.html", "offscreen.js"]) rmSync(join(firefoxOut, f), { force: true });
   writeManifest(firefoxOut, firefoxManifest());
+  writePair(firefoxOut, token);
 }
 
 /** @param {string} from @param {string} to */
@@ -163,6 +165,7 @@ function writeStatic() {
   writeManifest(dist, watchFirefox ? firefoxManifest() : chromiumManifest());
   cpSync(join(here, "src/offscreen/offscreen.html"), join(dist, "offscreen.html"));
   const icons = join(here, "public/icons");
+  writePair(dist, token);
   if (!existsSync(join(icons, "icon-128.png"))) throw new Error("icons missing: run npm run icons");
   cpSync(icons, join(dist, "icons"), { recursive: true });
 }
@@ -177,6 +180,8 @@ async function buildPanel() {
   });
 }
 
+// a test build gets a secret of its own (scripts/e2e.mjs hands it to its bridges), never the user's
+const token = e2e && !process.env.HELM_CONFIG_DIR ? randomBytes(32).toString("hex") : userToken();
 const t0 = Date.now();
 if (!watch) rmSync(dist, { recursive: true, force: true });
 writeStatic();

@@ -60,7 +60,7 @@ Short records of the calls made while building Helm. The design document is in `
 
 **Why:** zero-friction onboarding, and a web page cannot forge the extension origin. Local processes running as the user are trusted by the threat model. The bridge also supports an optional `HELM_TOKEN` for the socket; the panel does not expose a token field yet, so the default path is origin pinning.
 
-**Known gap:** only browsers enforce Origin, so another user account on the same computer can forge it. The shared secret for that case is set by hand: `HELM_TOKEN` on the bridge and Settings → Bridge token in the panel. Generating and pairing it automatically is a roadmap item.
+**Known gap:** only browsers enforce Origin, so another user account on the same computer can forge it. D55 closes it.
 
 ## D10 - OpenCode V2 config shape, 180 s timeout, safe JSONC edits
 
@@ -236,7 +236,7 @@ Short records of the calls made while building Helm. The design document is in `
 
 ## D37 - An optional assistant in the panel, through the same executor
 
-**Chosen:** a Chat view that talks to a model the user configures (Claude through the official SDK, or any OpenAI-compatible server through fetch), runs its loop in the panel, and calls tools through a `chatCall` panel command that goes into the executor as the session *Assistant*. The model client is a separate chunk loaded on the first message. It gets 21 tools, not the full set.
+**Chosen:** a Chat view that talks to a model the user configures (Claude through the official SDK, or any OpenAI-compatible server through fetch), runs its loop in the panel, and calls tools through a `chatCall` panel command that goes into the executor as the session *Assistant*. The model client is a separate chunk loaded on the first message. It gets 22 tools, not the full set.
 
 **Why:** people without a coding agent asked to use Helm, and some tasks are too small to start one. Running the loop in the panel keeps the service worker light and ends the loop when the panel closes; routing calls through the executor means the assistant gets no path the user cannot see or stop. A smaller tool set keeps its prompts cheap and leaves out the tools with the widest reach.
 
@@ -354,8 +354,38 @@ Short records of the calls made while building Helm. The design document is in `
 
 ## D54 - Updates run in the bridge, on the user's clone
 
-**Chosen:** the extension asks the bridge to run `scripts/update.mjs` in the folder the bridge was started from. The request carries no arguments: the source is the clone's own upstream, only fast-forward, and never over local changes. A failed install or build goes back to the previous commit. Looking once a day and installing without a click are settings, both off by default. D33 stands for everybody who does not turn them on.
+**Chosen:** the extension asks the bridge to run `scripts/update.mjs` in the folder the bridge was started from. The request carries no arguments: the source is the clone's own upstream, only fast-forward, and never over local changes. A failed install or build goes back to the previous commit. Looking every few hours and installing without a click is the default (D56), and a setting.
 
 **Why:** updating took a terminal, a rebuild and a reload, so people did not. The extension still never downloads or runs new code itself.
 
 **Cost:** an agent can start the update. It could already run the same command in a shell, and the call shows in Activity.
+
+## D55 - The build pairs the extension with the bridge
+
+**Chosen:** `npm run build` makes one random secret per user in the config folder and copies it into the extension's folder. `/health` hands out a nonce, the extension answers with an HMAC of it, and the bridge requires that from the moment one extension has done so. Release archives are checked not to contain it.
+
+**Why:** it closes the gap in D9 without a step for the user. Sending the secret itself would give it to whatever listens on the port. Requiring it at once would lock out the extension that is loaded while Helm updates.
+
+**Cost:** between an update and the first proof an unpaired extension is still accepted, and a downloaded extension needs the secret pasted once.
+
+## D56 - Helm updates itself, and the bridge swaps itself in place
+
+**Chosen:** updates are automatic by default. The extension looks every six hours, installs through the bridge and reloads, only while nobody uses Helm. A bridge that finds a new build of itself waits for a quiet moment and calls `process.execve`: same process id, same pipes, so the agent's session goes on. Stored settings that say "off" from when that was the default become automatic once.
+
+**Why:** an update that needs a reload and a restart does not happen, and an old bridge next to a new extension is the most common odd failure. Proxying through a supervisor process would do the same with a second process per session.
+
+**Limits:** Windows has no `execve`, so there a bridge changes with the next agent session. Only a new version number counts as an update. A build that does not start is not switched to, and one that does not load is tried once.
+
+## D57 - Tools declare whether they change something
+
+**Chosen:** a tool spec says `changes`, by default everything the catalogue does not call read-only. Read-only sites refuse those calls in `decide()`, before anybody is asked. A test pins the list of exceptions.
+
+**Why:** a list of forbidden tools forgets the next tool; a default of "changes something" fails on the safe side.
+
+## D58 - A flow reads values under a name
+
+**Chosen:** `browser_read` with `as` is a step. When a flow is saved, later arguments that contain the value become `{{name}}`. The value is not stored in the flow.
+
+**Why:** most hand-offs in real flows were "copy the number the page just made up". Replacing the text on save means the agent works as usual and does not write templates.
+
+**Cost:** a value shorter than three characters is only replaced when it is the whole text typed, since it would match by chance.

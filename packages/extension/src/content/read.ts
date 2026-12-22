@@ -29,13 +29,19 @@ function mainRoot(): { el: Element; source: string } {
   return { el: document.body ?? document.documentElement, source: "document body" };
 }
 
-export function read(a: TargetArgs & { maxChars?: number }): {
+/** Longest text a regular expression is tried on. */
+const MATCH_CAP = 100_000;
+
+export function read(a: TargetArgs & { maxChars?: number; match?: string; value?: boolean }): {
   text: string;
   source: string;
   url: string;
   title: string;
   /** the browser's PDF viewer: the document holds no text of the file */
   pdf: boolean;
+  /** asked for: what `match` found, or all of the text, and where that is for the next time */
+  value?: string;
+  place?: string;
 } {
   let el: Element;
   let source: string;
@@ -52,7 +58,15 @@ export function read(a: TargetArgs & { maxChars?: number }): {
     url: location.href,
     title: document.title,
     pdf: document.contentType === "application/pdf",
+    ...(a.value ? { value: picked(normalizeText(raw), a.match), place: a.ref ? cssPath(el) : undefined } : {}),
   };
+}
+
+/** Runs in the page, so an expression that never ends hangs that page alone. */
+function picked(text: string, match: string | undefined): string {
+  if (match === undefined) return text.trim();
+  const m = new RegExp(match).exec(text.slice(0, MATCH_CAP));
+  return (m?.[1] ?? m?.[0] ?? "").trim();
 }
 
 export function find(a: { text: string; exact?: boolean; limit?: number }): { text: string; count: number } {

@@ -12,6 +12,7 @@ import {
   HOST,
   isAllowedExtensionOrigin,
   PROTOCOL_VERSION,
+  type ProgressFrame,
   parseExtFrame,
   parsePeerFrame,
   parsePrimaryFrame,
@@ -23,7 +24,8 @@ import {
 } from "@helm/shared";
 import { WebSocket } from "ws";
 import { log } from "../log.ts";
-import { runUpdate } from "../update.ts";
+import type { Pairing } from "../pair.ts";
+import { runUpdate, updating } from "../update.ts";
 import { SocketLink } from "./link.ts";
 import { PendingCalls } from "./pending.ts";
 import { PeerRelay } from "./relay.ts";
@@ -52,6 +54,10 @@ export interface HubOptions {
   allowedIds: string[];
   /** optional shared secret the extension must present (?token=) */
   token?: string;
+  /** the secret the build shared with the extension; a Firefox that has it needs no `firefox` */
+  pairing?: Pairing;
+  /** sessions the bridge before this one spoke for (renew.ts) */
+  sessions?: string[];
   /** accept any Firefox extension origin: Firefox makes it up per install, so it cannot be pinned in advance */
   firefox?: boolean;
   /** how long a call waits for the extension to (re)connect before NOT_CONNECTED */
@@ -76,7 +82,15 @@ export interface ExtensionInfo {
 
 /** What the MCP layer needs from the hub. */
 export interface ToolCaller {
-  call(tool: string, args: unknown, timeoutMs: number, session?: SessionInfo): Promise<ToolResultData>;
+  /** `signal`: the agent gave the call up, so it ends in the browser too. `onProgress`: what the call is doing, in words */
+  call(
+    tool: string,
+    args: unknown,
+    timeoutMs: number,
+    session?: SessionInfo,
+    signal?: AbortSignal,
+    onProgress?: (text: string) => void,
+  ): Promise<ToolResultData>;
 }
 
 /**
@@ -90,7 +104,7 @@ export interface ToolCaller {
  * comes or goes (primary only).
  */
 export class Hub extends EventEmitter implements ToolCaller {
-  readonly opts: Required<Omit<HubOptions, "token">> & { token?: string };
+  readonly opts: Required<Omit<HubOptions, "token" | "pairing" | "sessions">> & Pick<HubOptions, "token" | "pairing">;
   mode: HubMode = "stopped";
   extension: ExtensionInfo | null = null;
   private listening: Listening | null = null;
@@ -105,6 +119,8 @@ export class Hub extends EventEmitter implements ToolCaller {
   private readonly pending = new PendingCalls();
   private readonly relay = new PeerRelay();
   private readonly secret = randomBytes(24).toString("hex");
+  /** what the extension answers to prove it is paired */
+  private readonly pairNonce = newNonce();
   private closing = false;
   private lastStart = 0;
 
@@ -117,6 +133,17 @@ export class Hub extends EventEmitter implements ToolCaller {
       connectGraceMs: CONNECT_GRACE_MS,
       ...opts,
     };
+    for (const id of opts.sessions ?? []) this.own.add(id);
+  }
+
+  /** The sessions this process speaks for. */
+  get sessions(): string[] {
+    return [...this.own];
+  }
+
+  /** Something is going on that a restart of this process would break. */
+  get busy(): boolean {
+    return this.pending.size > 0 || this.relay.size > 0 || this.mode === "promoting" || updating();
   }
 
   get tokenFile(): string {
@@ -172,8 +199,17 @@ export class Hub extends EventEmitter implements ToolCaller {
 
   // ───────────── calls ─────────────
 
-  async call(tool: string, args: unknown, timeoutMs: number, session?: SessionInfo): Promise<ToolResultData> {
+  async call(
+    tool: string,
+    args: unknown,
+    timeoutMs: number,
+    session?: SessionInfo,
+    signal?: AbortSignal,
+    onProgress?: (text: string) => void,
+  ): Promise<ToolResultData> {
+    const cancelled = () => new HelmError("PAUSED", `The agent cancelled ${tool}.`);
     const link = await this.linkForCall();
+    if (signal?.aborted) throw cancelled();
     // the link may have closed (or the hub stopped) while we waited: its close handler has already run
     if (this.closing || !link.open) throw new HelmError("NOT_CONNECTED", "The connection to the browser closed; retry.");
     if (session && !this.own.has(session.id)) {
@@ -181,13 +217,19 @@ export class Hub extends EventEmitter implements ToolCaller {
       this.tellSessions();
     }
     const id = randomUUID();
-    const result = this.pending.add(id, tool, link, timeoutMs, () => link.send({ type: "cancel", id }));
+    const result = this.pending.add(id, tool, link, timeoutMs, () => link.send({ type: "cancel", id }), onProgress);
     try {
       link.send({ type: "call", id, tool, args, timeoutMs, ...(session ? { session } : {}) });
     } catch (e) {
       this.pending.fail(id, new HelmError("NOT_CONNECTED", toErrorShape(e).message));
     }
-    return result;
+    if (!signal) return result;
+    const onAbort = () => {
+      link.send({ type: "cancel", id });
+      this.pending.fail(id, cancelled());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    return result.finally(() => signal.removeEventListener("abort", onAbort));
   }
 
   /** Resolve true as soon as a call could be sent, or with the final state after `ms`. */
@@ -251,6 +293,10 @@ export class Hub extends EventEmitter implements ToolCaller {
     if (s) log.debug(`${s.tool} ${frame.ok ? "ok" : frame.error.code} in ${s.ms}ms`);
   }
 
+  private onProgress(frame: ProgressFrame): void {
+    if (!this.relay.progress(frame)) this.pending.progress(frame.id, frame.text);
+  }
+
   // ───────────── primary: listening ─────────────
 
   private async becomePrimary(): Promise<void> {
@@ -266,7 +312,8 @@ export class Hub extends EventEmitter implements ToolCaller {
   /** A minimal health endpoint for the extension's pre-connect probe and for humans. */
   private onHttp(req: IncomingMessage, res: ServerResponse): void {
     const origin = req.headers.origin;
-    if (origin && !isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox)) {
+    const pairing = this.opts.pairing?.token() !== undefined;
+    if (origin && !isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox || pairing)) {
       res.writeHead(403).end();
       return;
     }
@@ -285,22 +332,30 @@ export class Hub extends EventEmitter implements ToolCaller {
         extension: this.connected,
         browser: this.connected ? this.extension?.browser.name : undefined,
         firefox: acceptsFirefox(this.opts.allowedIds, this.opts.firefox),
+        ...(pairing ? { pair: { nonce: this.pairNonce, needed: !this.opts.token && this.opts.pairing?.needed } } : {}),
+        ...(this.opts.token ? { token: true } : {}),
       }),
     );
   }
 
   private onUpgrade(req: IncomingMessage, socket: Duplex): ((ws: WebSocket) => void) | null {
+    // any web page can open a socket here, with any path: one like "//" is no address and must not throw
+    if (!URL.canParse(req.url ?? "/", "http://localhost")) return refuse(socket, 400, "unreadable path");
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
     if (url.pathname === "/ext") {
-      if (!isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox))
+      const typed = url.searchParams.get("token");
+      const paired = this.opts.pairing?.accepts(url.searchParams.get("pair"), this.pairNonce, typed) ?? false;
+      if (!isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox || paired))
         return refuse(
           socket,
           403,
           `origin ${origin ?? "(none)"} is not ${this.opts.allowedIds.map(extensionOrigin).join(", ")}${origin?.startsWith("moz-extension:") ? " (start the bridge with HELM_FIREFOX=1 to accept Firefox)" : ""}`,
         );
-      if (this.opts.token && !safeEqual(url.searchParams.get("token") ?? "", this.opts.token)) return refuse(socket, 403, "bad HELM_TOKEN");
-      return (ws) => this.onExtension(ws);
+      if (this.opts.token) {
+        if (!safeEqual(typed ?? "", this.opts.token)) return refuse(socket, 403, "bad HELM_TOKEN");
+      } else if (!paired && this.opts.pairing?.needed) return refuse(socket, 403, "the extension is not paired with this bridge");
+      return (ws) => this.onExtension(ws, paired);
     }
     if (url.pathname === "/peer") {
       // Browsers always send Origin; a peer bridge never does. Then both sides prove they know the secret.
@@ -314,7 +369,7 @@ export class Hub extends EventEmitter implements ToolCaller {
 
   // ───────────── primary: the extension link ─────────────
 
-  private onExtension(ws: WebSocket): void {
+  private onExtension(ws: WebSocket, paired: boolean): void {
     const link = new SocketLink(ws, "extension");
     let helloed = false;
     const helloTimer = setTimeout(() => {
@@ -326,11 +381,13 @@ export class Hub extends EventEmitter implements ToolCaller {
       if (frame.type === "hello") {
         clearTimeout(helloTimer);
         helloed = this.acceptExtension(link, frame);
+        if (helloed && paired) this.opts.pairing?.settle();
         return;
       }
       if (!helloed) return;
       if (frame.type === "ping") link.send({ type: "pong", t: frame.t });
       else if (frame.type === "result") this.onResult(frame);
+      else if (frame.type === "progress") this.onProgress(frame);
       else if (frame.type === "update") void this.update(link, frame.id);
     });
     ws.on("close", () => {
@@ -393,6 +450,8 @@ export class Hub extends EventEmitter implements ToolCaller {
     const nonce = newNonce();
     link.send({ type: "auth", nonce, proof: peerProof(this.secret, "primary", peerNonce) });
     let authed = false;
+    /** its calls that wait for the extension: one it cancels meanwhile is not sent */
+    const waiting = new Set<string>();
     const timer = setTimeout(() => {
       if (!authed) link.close(CloseCode.badPeer, "no peer proof");
     }, PEER_AUTH_MS);
@@ -415,15 +474,18 @@ export class Hub extends EventEmitter implements ToolCaller {
       if (!f) return log.warn("dropped malformed frame from peer");
       if (f.type === "auth") return;
       if (f.type === "ping") link.send({ type: "pong", t: f.t });
-      else if (f.type === "cancel") this.relay.cancel(link, f.id, this.liveExt());
-      else if (f.type === "sessions") {
+      else if (f.type === "cancel") {
+        waiting.delete(f.id);
+        this.relay.cancel(link, f.id, this.liveExt());
+      } else if (f.type === "sessions") {
         this.peers.set(link, new Set(f.ids));
         this.tellSessions();
       } else if (f.type === "call") {
         // a peer from before this list says it with its calls, but never all of it: `sure` stays false
         // give a reconnecting extension the same grace our own calls get
+        waiting.add(f.id);
         void this.waitForConnection(this.opts.connectGraceMs).then(() => {
-          if (link.open) this.relay.forward(link, f, this.liveExt());
+          if (waiting.delete(f.id) && link.open) this.relay.forward(link, f, this.liveExt());
         });
       }
     });
@@ -482,6 +544,7 @@ export class Hub extends EventEmitter implements ToolCaller {
     ws.on("message", (raw) => {
       const f = parsePrimaryFrame(raw.toString());
       if (f?.type === "result") this.onResult(f);
+      else if (f?.type === "progress") this.onProgress(f);
       else if (f?.type === "ping") link.send({ type: "pong", t: f.t });
     });
     ws.on("close", () => {

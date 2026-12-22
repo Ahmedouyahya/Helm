@@ -7,7 +7,7 @@ Start here when the panel is not green or a call fails. Most problems are one of
 ```bash
 # 1. Is the bridge listening?
 curl -s http://127.0.0.1:8777/health
-# → {"name":"helm-bridge","version":"0.1.0","protocol":1,"extension":true}
+# → {"name":"helm-bridge","version":"0.2.0","protocol":1,"extension":true,"pair":{"nonce":"...","needed":true}}
 
 # 2. Is your agent configured?
 npm run setup -- --list  # which agents Helm knows and found here
@@ -45,10 +45,20 @@ ss -ltnp | grep 8777
 
 - Is Helm enabled in the browser you are actually using? Loading it in Brave does not load it in Chrome or a different profile.
 - The extension ID is pinned. In `brave://extensions` → Helm → Details, the ID should match `EXTENSION_ID` in `packages/shared/src/identity.ts`. If it differs, the unpacked folder was changed or the manifest was edited; remove and load `packages/extension/dist` again.
-- Firefox: the bridge accepts it only after `npm run setup -- --firefox` and a restart of your agents; see [docs/FIREFOX.md](docs/FIREFOX.md).
+- Firefox: a build from this folder pairs with the bridge by itself. A signed or downloaded copy needs `npm run setup -- --firefox` and a restart of your agents; see [docs/FIREFOX.md](docs/FIREFOX.md).
 - Open the extension's service worker console: `brave://extensions` → Helm → **service worker**. Errors appear there.
-- Reload the extension after every `npm run build`.
+- After `npm run build` the extension loads the new build by itself once Helm is idle; to have it at once, click **Update** in the panel.
 - Use the exact port: panel Settings and the bridge's `HELM_PORT` must match. Default is `8777`.
+
+### "This copy of Helm is not paired with the bridge"
+
+The bridge and the extension share a secret that `npm run build` makes: `~/.config/helm/token` and `pair.json` in the extension's folder. This message means the extension has none or an old one.
+
+- Loaded from the Helm folder: run `npm run build`, then reload the extension once in `brave://extensions`.
+- A downloaded extension: paste the text of `~/.config/helm/token` into **Settings → Connection → Bridge token**.
+- "The bridge asks for a token": your agent's MCP entry sets `HELM_TOKEN`. Enter the same value there.
+
+To start over, delete the folder `~/.config/helm`, build, and reload the extension.
 
 ### "Another browser or profile is using this Helm bridge"
 
@@ -62,7 +72,7 @@ You rebuilt one side but not the other, or the extension was not reloaded.
 npm run build
 ```
 
-Reload the extension in `brave://extensions`, restart your agent, then reconnect the panel.
+Both sides load the new build by themselves within a minute of being idle. If the message stays, reload the extension in `brave://extensions` and restart your agent.
 
 ### Port 8777 is taken by something that is not Helm
 
@@ -182,7 +192,7 @@ Check the selector matches the part of the page that changes (the agent can test
 
 ### `npm run update` refuses to run
 
-It stops when the folder has local changes or the branch has no upstream. Commit or stash your changes and check out `main`. For a release download, replace the files with the new release instead. **Update now** in the panel runs the same script and shows the same reason.
+It stops when the folder has local changes or the branch has no upstream. Commit or stash your changes and check out `main`. For a release download, replace the files with the new release instead. **Update** in the panel runs the same script and shows the same reason.
 
 ### Overlay does not appear
 

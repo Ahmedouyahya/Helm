@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PanelState } from "../../../packages/extension/src/common/types.ts";
 import type { TurnHooks } from "../../../packages/extension/src/panel/lib/assistant.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,6 +35,9 @@ vi.mock("../../../packages/extension/src/panel/lib/assistant.ts", async (real) =
     }),
 }));
 const { ChatView } = await import("../../../packages/extension/src/panel/components/Chat.tsx");
+const { App } = await import("../../../packages/extension/src/panel/App.tsx");
+const { useStore } = await import("../../../packages/extension/src/panel/store.ts");
+const { DEFAULT_SETTINGS } = await import("../../../packages/extension/src/common/types.ts");
 
 let root: Root;
 let box: HTMLElement;
@@ -77,6 +81,31 @@ describe("the built-in chat", () => {
     await act(async () => turn.end());
     expect(box.textContent).toContain("Second answer");
     expect(box.textContent).not.toContain("Half an answer");
+  });
+
+  it("a reply goes on, and stays stoppable, while another view is open", async () => {
+    const state = {
+      ...{ update: {}, version: "1", browser: "Brave", deepSupported: true, paused: false, takeover: false, task: null, tourSeen: true },
+      ...{ tabs: [], closedTabs: [], downloads: [], approvals: [], running: [], grants: [], netCapture: [], watches: [], flowPaused: [] },
+      conn: { status: "connected", port: 8777, everConnected: true, since: 0 },
+      settings: DEFAULT_SETTINGS,
+      flowRecording: null,
+    } as unknown as PanelState;
+    useStore.setState({ state, view: "chat", linked: true });
+    await act(async () => root.render(<App />));
+    await act(async () => vi.waitFor(() => expect(box.querySelector("ol, .flex-col button.truncate")).not.toBeNull()));
+    await ask();
+    await act(async () => turn.hooks.text("Half an answer"));
+    await act(async () => useStore.getState().setView("tabs"));
+    expect(turn.hooks.signal.aborted).toBe(false);
+    await act(async () => turn.hooks.text(" and the rest"));
+    await act(async () => useStore.getState().setView("chat"));
+    expect(box.textContent).toContain("Half an answer and the rest");
+    // the header has a Stop too, for Helm as a whole: this is the chat's own
+    const stops = [...box.querySelectorAll<HTMLButtonElement>('main button[aria-label="Stop"]')];
+    expect(stops).toHaveLength(1);
+    await act(async () => stops[0]?.click());
+    expect(turn.hooks.signal.aborted).toBe(true);
   });
 
   it("a forgotten key is gone at once, with no way back to it", async () => {

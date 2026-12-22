@@ -89,6 +89,7 @@ const flowNotes: Stage = (text, r, c) => {
     owner: c.session?.id ?? "agent",
     parent: c.parent,
     target: takeActedOn(c.activityId),
+    value: r.value,
   });
   const hint = top(c) ? flowHint(c.tabId, c.url) : "";
   return [text, hint, tip].filter(Boolean).join("\n\n");

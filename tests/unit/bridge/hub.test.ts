@@ -1,5 +1,5 @@
 import { mkdtempSync, readFileSync, statSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROTOCOL_VERSION } from "@helm/shared";
@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { Hub } from "../../../packages/bridge/src/hub/hub.ts";
 import { newNonce, peerProof, writeToken } from "../../../packages/bridge/src/hub/token.ts";
+import { Pairing, pairProof } from "../../../packages/bridge/src/pair.ts";
+import { userToken } from "../../../scripts/pair.mjs";
 
 const ID = "nflnhgbiiphleccimmfgdfkdmbpkneae";
 const ORIGIN = `chrome-extension://${ID}`;
@@ -34,10 +36,13 @@ async function makeHub(port?: number, extra: Partial<ConstructorParameters<typeo
 /** A fake extension: answers every call with a canned result. */
 function fakeExtension(
   port: number,
-  opts: { origin?: string; token?: string; reply?: (f: { id: string; tool: string; args: unknown }) => unknown } = {},
+  opts: { origin?: string; token?: string; pair?: string; reply?: (f: { id: string; tool: string; args: unknown }) => unknown } = {},
 ): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ext${opts.token ? `?token=${opts.token}` : ""}`, { origin: opts.origin ?? ORIGIN });
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${port}/ext?${new URLSearchParams({ ...(opts.token ? { token: opts.token } : {}), ...(opts.pair ? { pair: opts.pair } : {}) })}`,
+      { origin: opts.origin ?? ORIGIN },
+    );
     sockets.push(ws);
     ws.on("unexpected-response", (_q, res) => reject(new Error(`HTTP ${res.statusCode}`)));
     ws.on("error", reject);
@@ -136,6 +141,24 @@ describe("hub", () => {
     expect(hub.connected).toBe(false);
   });
 
+  it("refuses an address that cannot be parsed instead of going down with it", async () => {
+    const hub = await makeHub();
+    // any web page can ask for this one: new WebSocket("ws://127.0.0.1:8777//")
+    const answer = await new Promise<string>((done) => {
+      const s = connect(hub.opts.port, "127.0.0.1", () =>
+        s.write(
+          "GET // HTTP/1.1\r\nHost: x\r\nOrigin: https://evil.example\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+        ),
+      );
+      s.once("data", (b) => done(String(b)));
+      s.once("error", (e) => done(String(e)));
+      s.once("close", () => done("closed"));
+    });
+    expect(answer).toMatch(/^HTTP\/1\.1 400/);
+    await fakeExtension(hub.opts.port);
+    expect(hub.connected).toBe(true);
+  });
+
   it("lets Firefox in only when told to, and says so on /health", async () => {
     const origin = "moz-extension://3f2b8c1e-0a4d-4c7e-9b6f-5d1e2a3b4c5d";
     const health = async (h: Hub) =>
@@ -194,6 +217,24 @@ describe("hub", () => {
     await expect(hub.call("browser_wait_for", {}, 150)).rejects.toMatchObject({ code: "TIMEOUT" });
     await new Promise((r) => setTimeout(r, 50));
     expect(cancels).toHaveLength(1);
+  });
+
+  it("ends a call in the browser when the agent cancels it", async () => {
+    const hub = await makeHub();
+    const seen: { type: string; id?: string }[] = [];
+    const ws = await fakeExtension(hub.opts.port, { reply: () => null });
+    ws.on("message", (raw) => seen.push(JSON.parse(raw.toString())));
+    const agent = new AbortController();
+    const call = hub.call("browser_wait_for", {}, 5000, undefined, agent.signal);
+    const ended = expect(call).rejects.toThrow(/cancelled/);
+    await vi.waitFor(() => expect(seen.some((f) => f.type === "call")).toBe(true));
+    agent.abort();
+    await ended;
+    await vi.waitFor(() => expect(seen.find((f) => f.type === "cancel")?.id).toBe(seen.find((f) => f.type === "call")?.id));
+    // one that was cancelled before it could be sent never starts
+    const calls = () => seen.filter((f) => f.type === "call").length;
+    await expect(hub.call("browser_click", {}, 5000, undefined, agent.signal)).rejects.toThrow(/cancelled/);
+    expect(calls()).toBe(1);
   });
 
   it("propagates extension errors", async () => {
@@ -432,5 +473,87 @@ describe("peer token trust", () => {
     symlinkSync(real, primary.tokenFile);
     await expect(makeHub(primary.opts.port)).rejects.toThrow(/symlink/);
     hubs.pop();
+  });
+});
+
+describe("an extension that is paired", () => {
+  const FIREFOX = "moz-extension://1b4e28ba-2fa1-41d2-883f-0016d3cca427";
+  async function pairedHub(extra: Partial<ConstructorParameters<typeof Hub>[0]> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "helm-paired-"));
+    const token = userToken(dir) as string;
+    const hub = await makeHub(undefined, { pairing: new Pairing(dir), ...extra });
+    const health = async (origin = ORIGIN) =>
+      (await (await fetch(`http://127.0.0.1:${hub.opts.port}/health`, { headers: { origin } })).json()) as {
+        pair: { nonce: string; needed: boolean };
+      };
+    return { hub, token, health, port: hub.opts.port };
+  }
+
+  it("is let in as before until one proved itself, and from then on every one has to", async () => {
+    const { port, token, health } = await pairedHub();
+    // the extension that was there before the update
+    await fakeExtension(port);
+    const { pair } = await health();
+    expect(pair.needed).toBe(false);
+    await expect(fakeExtension(port, { pair: pairProof("wrong", pair.nonce) })).resolves.toBeTruthy();
+    await fakeExtension(port, { pair: pairProof(token, pair.nonce) });
+    expect((await health()).pair.needed).toBe(true);
+    // a program of another account can claim the origin, and that is all it can do
+    await expect(fakeExtension(port)).rejects.toThrow("403");
+    await expect(fakeExtension(port, { pair: pairProof("wrong", pair.nonce) })).rejects.toThrow("403");
+    // a downloaded copy, with the secret in its settings
+    await fakeExtension(port, { token });
+  });
+
+  it("in Firefox needs no HELM_FIREFOX", async () => {
+    const { port, token, health } = await pairedHub();
+    await expect(fakeExtension(port, { origin: FIREFOX })).rejects.toThrow("403");
+    const { pair } = await health(FIREFOX);
+    await fakeExtension(port, { origin: FIREFOX, pair: pairProof(token, pair.nonce) });
+    await expect(fakeExtension(port, { origin: "https://evil.test", pair: pairProof(token, pair.nonce) })).rejects.toThrow("403");
+  });
+
+  it("still has to give HELM_TOKEN when the user set one", async () => {
+    const { port, token, health } = await pairedHub({ token: "mine" });
+    const proof = pairProof(token, (await health()).pair.nonce);
+    await expect(fakeExtension(port, { pair: proof })).rejects.toThrow("403");
+    await fakeExtension(port, { pair: proof, token: "mine" });
+  });
+});
+
+describe("progress and renewal", () => {
+  it("passes on what a call is doing, to this session or the peer that asked", async () => {
+    const primary = await makeHub();
+    const peer = await makeHub(primary.opts.port);
+    const calls: string[] = [];
+    const ext = await fakeExtension(primary.opts.port, {
+      reply: (f) => {
+        calls.push(f.id);
+        return { type: "progress", id: f.id, text: `on ${f.tool}` };
+      },
+    });
+    const [mine, theirs]: string[][] = [[], []];
+    const a = primary.call("browser_tabs", {}, 2000, undefined, undefined, (t) => mine?.push(t));
+    const b = peer.call("browser_read", {}, 2000, undefined, undefined, (t) => theirs?.push(t));
+    await until(() => Boolean(mine?.length && theirs?.length));
+    expect([mine, theirs]).toEqual([["on browser_tabs"], ["on browser_read"]]);
+    expect(primary.busy && peer.busy).toBe(true);
+    for (const id of calls) ext.send(JSON.stringify({ type: "result", id, ok: true, data: { text: "ok" } }));
+    await Promise.all([a, b]);
+    expect(primary.busy || peer.busy).toBe(false);
+  });
+
+  it("goes on speaking for the sessions of the bridge before it", async () => {
+    const hub = await makeHub(undefined, { sessions: ["a"] });
+    expect(hub.sessions).toEqual(["a"]);
+    const got: Record<string, unknown>[] = [];
+    const ext = new WebSocket(`ws://127.0.0.1:${hub.opts.port}/ext`, { origin: ORIGIN });
+    sockets.push(ext);
+    ext.on("message", (raw) => got.push(JSON.parse(raw.toString())));
+    ext.on("open", () =>
+      ext.send(JSON.stringify({ type: "hello", protocol: PROTOCOL_VERSION, extensionId: ID, browser: { name: "T", version: "1" } })),
+    );
+    await until(() => got.some((f) => f.type === "sessions"));
+    expect(got.find((f) => f.type === "sessions")).toMatchObject({ ids: ["a"], sure: true });
   });
 });

@@ -31,9 +31,18 @@ mkdirSync(out, { recursive: true });
 function pack(dir, name) {
   const from = join(root, "packages/extension", dir);
   const zip = join(out, `${name}.zip`);
-  const zipped = run("zip", ["-qr", zip, ".", "-x", "*.map"], from) || run("tar", ["-a", "-cf", zip, "--exclude=*.map", "."], from);
+  // pair.json holds this user's own secret (scripts/pair.mjs): it must not reach anybody else
+  const zipped =
+    run("zip", ["-qr", zip, ".", "-x", "*.map", "pair.json"], from) ||
+    run("tar", ["-a", "-cf", zip, "--exclude=*.map", "--exclude=pair.json", "."], from);
   if (!zipped || !existsSync(zip)) {
     console.error("✗ could not create the zip: install zip (or use bsdtar)");
+    process.exit(1);
+  }
+  // file names are stored as they are, so this finds it whichever program made the file
+  if (readFileSync(zip).includes("pair.json")) {
+    rmSync(zip, { force: true });
+    console.error(`✗ ${name} held pair.json, which is private to this computer; it was not packaged`);
     process.exit(1);
   }
   return zip;

@@ -171,6 +171,20 @@ describe("ask before risky clicks", () => {
     expect(done).toEqual([]);
   });
 
+  it("stops a script that runs again and again when the page is no longer the one it was allowed on", async () => {
+    const runs = () => fake.chrome.scripting.injected.length;
+    const end = exec("browser_wait_for", { tabId, fn: "(b.click(), false)", timeoutMs: 5000 }).catch((e: Error) => e.message);
+    while (!store.approvals.size) await tick(2);
+    const before = runs();
+    for (const c of [...store.approvals.values()]) decide(c.id, "once");
+    while (runs() === before) await tick(5);
+    (fake.tabs.get(tabId) as { url: string }).url = "https://shop.test/next";
+    expect(await end).toMatch(/page changed, so the script/);
+    const after = runs();
+    await tick(250);
+    expect(runs()).toBe(after);
+  });
+
   it("presses Enter once per call, so that every press is looked at", async () => {
     there = () => "Next";
     await expect(exec("browser_press", { tabId, key: "Enter", repeat: 3 })).rejects.toThrow(/once per call/);

@@ -47,12 +47,18 @@ const YIELD_MSG = "Another browser or profile is using this Helm bridge. Click R
 const NO_FIREFOX_MSG =
   "This Helm bridge is not set up for Firefox. In the Helm folder run npm run setup -- --firefox, then restart your agent.";
 
+const NOT_PAIRED_MSG =
+  "This copy of Helm is not paired with the bridge. Load it from the Helm folder on this computer, or paste the text of ~/.config/helm/token into Settings, Bridge token.";
+const TOKEN_MSG = "The bridge asks for a token. Set the value of its HELM_TOKEN in Settings, Bridge token.";
+
 let ws: WebSocket | null = null;
 let attempt = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
 let lastSeen = 0;
 let connecting = false;
+/** The settings changed while a connection was being made: it is not used, and made again. */
+let again = false;
 /** Another browser/profile took the bridge over (close 4000): do not fight it; wait until it leaves. */
 let yielded = false;
 let handlers: Handlers = { call: () => {}, cancel: () => {}, lost: () => {} };
@@ -112,19 +118,54 @@ interface Health {
   busy: boolean;
   /** this browser may connect at all */
   welcome: boolean;
+  /** set when the bridge shares a secret with the build: what to prove it for, and whether it insists */
+  pair?: { nonce: string; needed: boolean };
+  /** the bridge was started with HELM_TOKEN */
+  token: boolean;
 }
-const DOWN: Health = { up: false, busy: false, welcome: false };
+const DOWN: Health = { up: false, busy: false, welcome: false, token: false };
 
 /** Probe /health first: a refused fetch is quiet, a refused WebSocket spams the extension error log. */
 async function probe(port: number): Promise<Health> {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS), cache: "no-store" });
     if (!r.ok) return DOWN;
-    const j = (await r.json()) as { name?: string; extension?: boolean; firefox?: boolean };
+    const j = (await r.json()) as {
+      name?: string;
+      extension?: boolean;
+      firefox?: boolean;
+      pair?: { nonce?: unknown; needed?: unknown };
+      token?: unknown;
+    };
     // a refused WebSocket does not say why, so the bridge tells it here (one from before Firefox support says nothing)
-    return { up: j.name === "helm-bridge", busy: Boolean(j.extension), welcome: !inFirefox() || j.firefox === true };
+    return {
+      up: j.name === "helm-bridge",
+      busy: Boolean(j.extension),
+      welcome: !inFirefox() || j.firefox === true,
+      ...(typeof j.pair?.nonce === "string" ? { pair: { nonce: j.pair.nonce, needed: j.pair.needed === true } } : {}),
+      token: j.token === true,
+    };
   } catch {
     return DOWN;
+  }
+}
+
+/**
+ * Show the bridge that this extension was built by the same user (packages/bridge/src/pair.ts). The build left the
+ * secret in the extension's folder; what is sent is an answer to the bridge's own nonce, never the secret, because
+ * anything could be listening on the port. Null for a copy that has none, such as a downloaded release.
+ */
+async function pairProof(nonce: string): Promise<string | null> {
+  try {
+    const r = await fetch(chrome.runtime.getURL("pair.json"), { cache: "no-store" });
+    const { token } = (await r.json()) as { token?: unknown };
+    if (typeof token !== "string" || !token) return null;
+    const text = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", text.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const mac = await crypto.subtle.sign("HMAC", key, text.encode(`helm-ext|${nonce}`));
+    return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return null;
   }
 }
 
@@ -144,24 +185,36 @@ export async function connect(): Promise<void> {
     // while yielded, stay quietly "disconnected" instead of flickering through "connecting"
     setConn(yielded ? { port, nextRetryAt: undefined } : { status: "connecting", port, nextRetryAt: undefined });
     const health = await probe(port);
+    const proof = health.pair ? await pairProof(health.pair.nonce) : null;
+    if (again) return;
     if (!health.up) return scheduleRetry(`No Helm bridge on 127.0.0.1:${port}`);
-    if (!health.welcome) return scheduleRetry(NO_FIREFOX_MSG, YIELD_RETRY_MS, true);
+    if (!health.welcome && !proof) return scheduleRetry(NO_FIREFOX_MSG, YIELD_RETRY_MS, true);
+    if (health.pair?.needed && !proof && !store.settings.token) return scheduleRetry(NOT_PAIRED_MSG, YIELD_RETRY_MS, true);
     if (yielded && health.busy) return scheduleRetry(YIELD_MSG, YIELD_RETRY_MS);
     yielded = false;
-    open(port);
+    open(port, proof, health.token ? TOKEN_MSG : health.pair?.needed ? NOT_PAIRED_MSG : undefined);
   } catch (e) {
     // e.g. a malformed port in settings makes the WebSocket constructor throw
     scheduleRetry(`Could not connect: ${(e as Error).message}`);
   } finally {
     connecting = false;
+    if (again) {
+      again = false;
+      void connect();
+    }
   }
 }
 
-function open(port: number): void {
-  const q = store.settings.token ? `?token=${encodeURIComponent(store.settings.token)}` : "";
-  const sock = new WebSocket(`ws://127.0.0.1:${port}/ext${q}`);
+/** `closed`: what it most likely means when the bridge turns the connection down (a refused socket gives no reason). */
+function open(port: number, proof: string | null, closed?: string): void {
+  const q = new URLSearchParams();
+  if (store.settings.token) q.set("token", store.settings.token);
+  if (proof) q.set("pair", proof);
+  const sock = new WebSocket(`ws://127.0.0.1:${port}/ext${q.size ? `?${q}` : ""}`);
+  let opened = false;
   ws = sock;
   sock.onopen = () => {
+    opened = true;
     const b = browserInfo();
     sock.send(
       encodeFrame({
@@ -216,6 +269,7 @@ function open(port: number): void {
     sessionsLost();
     handlers.lost();
     updating?.lost();
+    if (!opened && closed) return scheduleRetry(closed, YIELD_RETRY_MS, true);
     if (ev.code === CLOSE_REPLACED) {
       yielded = true;
       scheduleRetry(YIELD_MSG, YIELD_RETRY_MS);
@@ -260,12 +314,14 @@ function stopPing(): void {
 export function reconnect(): void {
   attempt = 0;
   yielded = false;
+  again = connecting;
   const old = ws;
   ws = null;
   stopPing();
   if (old) {
     sessionsLost();
     handlers.lost();
+    updating?.lost();
     try {
       old.close(1000, "reconnect");
     } catch {

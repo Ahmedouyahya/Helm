@@ -101,12 +101,14 @@ function withdraw(id: string): void {
 export function decide(id: string, decision: ApprovalDecision): boolean {
   const a = store.approvals.get(id);
   if (!a) return false;
+  // an hour is for a site's tabs; a yes to one action stays a yes to that action
+  const said = decision === "hour" && a.kind !== "claim" ? "once" : decision;
   store.approvals.delete(id);
   const set = waiters.get(id);
   waiters.delete(id);
   store.changed();
   void chrome.notifications?.clear(`helm-approval-${id}`).catch(() => {});
-  for (const w of set ?? []) w.resolve(decision);
+  for (const w of set ?? []) w.resolve(said);
   return true;
 }
 

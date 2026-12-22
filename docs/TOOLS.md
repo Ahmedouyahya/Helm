@@ -190,7 +190,7 @@ Timeout: 30 s
 
 ### `browser_read` · read-only
 
-Readable text of the page (prefers <main>) or of one element, normalized and capped (default 20k chars). Best for research/reading; use browser_snapshot to act.
+Readable text of the page (prefers <main>) or of one element, normalized and capped (default 20k chars). Best for research/reading; use browser_snapshot to act. as:"order" keeps the text under a name: in a saved flow, steps after it that used the value get {{order}}, read afresh on every run.
 
 | Param | Type | | Description |
 |---|---|---|---|
@@ -198,6 +198,8 @@ Readable text of the page (prefers <main>) or of one element, normalized and cap
 | `ref` | string |  | Element ref from a snapshot: "e12", or "e3@7" inside frame 7. |
 | `selector` | string |  |  |
 | `maxChars` | integer |  |  |
+| `as` | string |  | Name for the value read. Needs ref, selector or match; waits up to 8 s for it. |
+| `match` | string |  | With as: a regular expression; the value is its first group, e.g. "Order #(\d+)". |
 
 Timeout: 30 s
 
@@ -532,7 +534,7 @@ Timeout: 30 s
 
 ### `browser_flow`
 
-Saved flows replay a sequence of steps without you, so repeated work costs no tokens. "run": replay one by name (vars fill its {{placeholders}}; each runs it once per set of values, for a list of things to enter or look up); you get one short line per step. A flow waits for what each step needs and follows tabs its steps open. "save": keep the last N steps you did here (last). "record": keep your next steps on this tab under a name; "stop" ends it. Steps are kept by what the page calls things, and typed passwords become {{placeholders}}. A flow can hold hand-off steps (hand) for what cannot be automated, such as reading a code: the run pauses there and tells you what to do; do it, then "resume". If a step fails the run pauses too: fix the page, or "resume" with replace (a corrected step, kept in the flow) or skip. "list": the flows, those for this site first. "show": the steps of one. "delete": remove one. The user can record and run flows in the Helm panel too.
+Saved flows replay a sequence of steps without you, so repeated work costs no tokens. "run": replay one by name (vars fill its {{placeholders}}; each runs it once per set of values, for a list of things to enter or look up); you get one short line per step. A flow waits for what each step needs and follows tabs its steps open. "save": keep the last N steps you did here (last). "record": keep your next steps on this tab under a name; "stop" ends it. Steps are kept by what the page calls things, and typed passwords become {{placeholders}}. A value the page makes up (an order number, a code) is read with browser_read {as:"name"}: later steps use it as {{name}}. A flow can hold hand-off steps (hand) for what cannot be automated, such as reading a code: the run pauses there and tells you what to do; do it, then "resume". If a step fails the run pauses too: fix the page, or "resume" with replace (a corrected step, kept in the flow) or skip. "list": the flows, those for this site first. "show": the steps of one. "delete": remove one. The user can record and run flows in the Helm panel too.
 
 | Param | Type | | Description |
 |---|---|---|---|

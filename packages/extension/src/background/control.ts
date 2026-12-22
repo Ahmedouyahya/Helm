@@ -43,7 +43,10 @@ export function handBack(): void {
 export async function revokeTab(tabId: number): Promise<void> {
   const t = await chrome.tabs.get(tabId).catch(() => null);
   const o = originOf(t?.url);
-  if (o) store.grants.delete(o);
+  if (o) {
+    store.grants.delete(o);
+    store.hourGrants.delete(o);
+  }
   abortTab(tabId, new HelmError("NEED_GRANT", `The user took tab ${tabId} back from Helm.`));
   await giveBack(tabId);
   await pruneWatches();
@@ -52,15 +55,23 @@ export async function revokeTab(tabId: number): Promise<void> {
 }
 
 /** The user removed a site grant: calls on tabs of that site that are not otherwise granted end now. */
-export async function revokeOrigin(origin: string): Promise<void> {
+export async function revokeOrigin(origin: string, why = `The user revoked Helm's access to ${origin}.`): Promise<void> {
   store.grants.delete(origin);
+  store.hourGrants.delete(origin);
   for (const t of await chrome.tabs.query({}).catch(() => [])) {
     if (t.id === undefined || originOf(t.url) !== origin || store.isGranted(t.id, t.url)) continue;
-    abortTab(t.id, new HelmError("NEED_GRANT", `The user revoked Helm's access to ${origin}.`));
+    abortTab(t.id, new HelmError("NEED_GRANT", why));
   }
   await pruneWatches();
   store.changed();
   syncOverlays();
+}
+
+/** Sites that were allowed for an hour which is over now. */
+export async function endHourGrants(now = Date.now()): Promise<void> {
+  for (const [origin, until] of [...store.hourGrants])
+    if (until <= now && !store.grants.has(origin)) await revokeOrigin(origin, `The hour the user allowed for ${origin} is over.`);
+    else if (until <= now) store.hourGrants.delete(origin);
 }
 
 export function updateBadge(): void {

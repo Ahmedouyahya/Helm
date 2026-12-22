@@ -90,12 +90,18 @@ export interface UpdateStateFrame {
   state: "running" | "done" | "failed";
   text: string;
 }
+/** What a call that is still running is doing now, in words: extension → bridge, and on to the peer that asked. */
+export interface ProgressFrame {
+  type: "progress";
+  id: string;
+  text: string;
+}
 export type ResultFrame =
   | { type: "result"; id: string; ok: true; data: ToolResultData }
   | { type: "result"; id: string; ok: false; error: HelmErrorShape };
 
 /** extension → bridge */
-export type ExtToBridge = HelloFrame | ResultFrame | UpdateFrame | PingFrame | PongFrame;
+export type ExtToBridge = HelloFrame | ResultFrame | ProgressFrame | UpdateFrame | PingFrame | PongFrame;
 /** bridge → extension */
 export type BridgeToExt = WelcomeFrame | CallFrame | CancelFrame | SessionsFrame | UpdateStateFrame | PingFrame | PongFrame;
 /**
@@ -112,7 +118,7 @@ export interface AuthFrame {
 /** peer bridge → primary bridge (the peer is a caller, like the bridge towards the extension) */
 export type PeerToPrimary = AuthFrame | CallFrame | CancelFrame | SessionsFrame | PingFrame | PongFrame;
 /** primary bridge → peer bridge (the primary relays the extension's results) */
-export type PrimaryToPeer = AuthFrame | ResultFrame | PingFrame | PongFrame;
+export type PrimaryToPeer = AuthFrame | ResultFrame | ProgressFrame | PingFrame | PongFrame;
 
 export type Frame = ExtToBridge | BridgeToExt | PeerToPrimary | PrimaryToPeer;
 type FrameType = Frame["type"];
@@ -155,6 +161,7 @@ const VALID: Record<FrameType, (f: Obj) => boolean> = {
   sessions: (f) => Array.isArray(f.ids) && f.ids.every(isStr) && typeof f.sure === "boolean",
   update: (f) => isStr(f.id),
   updateState: (f) => isStr(f.id) && isStr(f.text) && ["running", "done", "failed"].includes(f.state as string),
+  progress: (f) => isStr(f.id) && isStr(f.text),
   auth: (f) => isHex(f.proof) && (f.nonce === undefined || isHex(f.nonce)),
   result: (f) => isStr(f.id) && (f.ok === true ? isResultData(f.data) : f.ok === false && isErrorShape(f.error)),
 };
@@ -184,13 +191,13 @@ function parseAs<F extends Frame>(allowed: ReadonlySet<FrameType>) {
 }
 
 /** Frames the bridge accepts from the extension. */
-export const parseExtFrame = parseAs<ExtToBridge>(new Set(["hello", "result", "update", "ping", "pong"]));
+export const parseExtFrame = parseAs<ExtToBridge>(new Set(["hello", "result", "progress", "update", "ping", "pong"]));
 /** Frames the extension accepts from the bridge. */
 export const parseBridgeFrame = parseAs<BridgeToExt>(new Set(["welcome", "call", "cancel", "sessions", "updateState", "ping", "pong"]));
 /** Frames the primary bridge accepts from a peer. */
 export const parsePeerFrame = parseAs<PeerToPrimary>(new Set(["auth", "call", "cancel", "sessions", "ping", "pong"]));
 /** Frames a peer bridge accepts from the primary. */
-export const parsePrimaryFrame = parseAs<PrimaryToPeer>(new Set(["auth", "result", "ping", "pong"]));
+export const parsePrimaryFrame = parseAs<PrimaryToPeer>(new Set(["auth", "result", "progress", "ping", "pong"]));
 
 /** Parse any frame type (tests and diagnostics; links should use their directional parser). */
 export const parseFrame = parseAs<Frame>(new Set(Object.keys(VALID) as FrameType[]));

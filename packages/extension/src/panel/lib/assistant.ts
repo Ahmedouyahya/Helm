@@ -15,7 +15,7 @@ export interface ChatConfig {
   key: string;
 }
 
-export const DEFAULT_MODEL: Record<Provider, string> = { anthropic: "claude-opus-5-5", openai: "" };
+export const DEFAULT_MODEL: Record<Provider, string> = { anthropic: "claude-opus-5-6", openai: "" };
 export const DEFAULT_URL: Record<Provider, string> = { anthropic: "", openai: "http://127.0.0.1:11434/v1" };
 
 /** What the assistant may call: enough to browse, read and act, few enough to stay cheap. */

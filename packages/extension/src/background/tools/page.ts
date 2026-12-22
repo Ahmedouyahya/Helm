@@ -4,7 +4,7 @@ import type { Until } from "../../content/await.ts";
 import { NAV_LOAD_TIMEOUT_MS } from "../core/config.ts";
 import { forgetFailure, loadFailure } from "../core/load-state.ts";
 import { siteOf, store } from "../core/store.ts";
-import { seconds, untilText, type WaitEnd, waitForPage } from "../services/await.ts";
+import { frameWith, seconds, untilText, type WaitEnd, waitForPage } from "../services/await.ts";
 import { downloadLines, expectDownloads } from "../services/downloads.ts";
 import { evalInTab } from "../services/eval.ts";
 import { findMemory, forget, goMemory, noteMemory, routeMemory, showMemory, siteUrl } from "../services/memory.ts";
@@ -23,10 +23,11 @@ import {
   waitForCommit,
   waitForLoad,
 } from "../services/page.ts";
+import { scrubSecrets } from "../services/secrets.ts";
 import { defaultTab } from "../services/tabs.ts";
 import { maybeViewer, PDF_TEXT, viewerFile } from "../services/viewer-file.ts";
-import { guardScript, normalizeUrl, ok, settle, sleep, target, targetName } from "./common.ts";
-import { byAction, say, type ToolSpecs } from "./types.ts";
+import { guardScript, normalizeUrl, noteActedOn, ok, pageOf, settle, sleep, target, targetName } from "./common.ts";
+import { byAction, type Ctx, type HandlerResult, say, type ToolSpecs } from "./types.ts";
 
 const notMet = (ms: number, why: string) =>
   new HelmError(
@@ -42,10 +43,63 @@ function waitText(a: ToolArgs<"browser_wait_for">): string {
   return a.change ? "a change" : a.networkIdle ? "network idle" : "a condition";
 }
 
+/** How long a named value may take to show up, and how long it may be. */
+const VALUE_WAIT_MS = 8_000;
+const VALUE_CHARS = 500;
+
+/** Read one value under a name. It may still be on its way (an order number after "Buy"), so an empty one is waited for. */
+async function readValue(name: string, a: { ref?: string; selector?: string; match?: string }, ctx: Ctx): Promise<HandlerResult> {
+  if (a.match !== undefined) {
+    try {
+      new RegExp(a.match);
+    } catch (e) {
+      throw new HelmError("INVALID_ARGS", `match is not a regular expression: ${(e as Error).message}`);
+    }
+  }
+  const until = Date.now() + VALUE_WAIT_MS;
+  let { frameId, t } = target({ ref: a.ref, selector: a.selector });
+  let last: unknown;
+  let got: { value: string; place?: string } | undefined;
+  while (!got) {
+    ctx.signal.throwIfAborted();
+    // a selector may be inside a frame; a page of its own is looked at first
+    if (a.selector && !a.ref) frameId = (await frameWith(ctx.tabId, { selector: a.selector }, 0, ctx.signal).catch(() => null)) ?? 0;
+    const r = await sendStable(ctx.tabId, frameId, "read", { ...t, match: a.match, value: true }).catch((e) => {
+      last = e;
+      return null;
+    });
+    if (r?.value) got = { value: scrubSecrets(r.value), place: r.place };
+    else if (Date.now() > until) break;
+    else await sleep(200, ctx.signal);
+  }
+  if (!got) {
+    if (last instanceof HelmError && last.code !== "ELEMENT_NOT_FOUND") throw last;
+    const where = targetName(a) || "the page";
+    throw new HelmError(
+      "ELEMENT_NOT_FOUND",
+      a.match ? `Nothing in ${where} matches ${a.match}.` : `${where} has no text to read.`,
+      "Look with browser_read without as, then correct the selector or the expression.",
+    );
+  }
+  if (got.value.length > VALUE_CHARS)
+    throw new HelmError(
+      "INVALID_ARGS",
+      `That is ${got.value.length} characters of text; a named value has at most ${VALUE_CHARS}.`,
+      "Name a smaller element, or pick the part you need with match.",
+    );
+  // a flow finds the place by its path: what an element like this is called is the value itself
+  if (got.place) noteActedOn(ctx.activityId, { role: "text", name: "", selector: got.place });
+  return {
+    ...ok(`{{${name}}} = ${quote(got.value)}`, `Read {{${name}}}: ${truncate(got.value, 60)}`),
+    value: { name, value: got.value },
+  };
+}
+
 export const pageTools = {
   browser_navigate: {
     describe: (a) => say(`Navigating to ${shortUrl(a.url)}`, `Navigated to ${shortUrl(a.url)}`),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const url = normalizeUrl(a.url);
       const before = navCount.get(ctx.tabId) ?? 0;
@@ -81,6 +135,7 @@ export const pageTools = {
           ? say("Going back", "Went back")
           : say("Going forward", "Went forward"),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const before = navCount.get(ctx.tabId) ?? 0;
       const urlBefore = (await getTab(ctx.tabId)).url;
@@ -115,9 +170,10 @@ export const pageTools = {
   },
 
   browser_read: {
-    describe: say("Reading the page", "Read the page"),
+    describe: (a) => (a.as ? say(`Reading {{${a.as}}}`, `Read {{${a.as}}}`) : say("Reading the page", "Read the page")),
     scope: "tab",
     async run(a, ctx) {
+      if (a.as) return readValue(a.as, a, ctx);
       const { frameId, t } = target({ ref: a.ref, selector: a.selector });
       const r = await sendStable(ctx.tabId, frameId, "read", { ...t, maxChars: a.maxChars }).catch(async (e) => {
         const file = maybeViewer(e) && !a.ref && !a.selector ? await viewerFile(ctx.tabId) : null;
@@ -219,6 +275,7 @@ export const pageTools = {
       return say(`Waiting for ${what}`, `Waited for ${what}`);
     },
     scope: "tab",
+    changes: (a) => a.fn !== undefined,
     caps: (a) => (a.fn !== undefined ? ["script"] : []),
     async run(a, ctx) {
       const { text, textGone, selector, label, url } = a;
@@ -228,7 +285,7 @@ export const pageTools = {
         throw new HelmError("INVALID_ARGS", "Say what to wait for: text, textGone, selector, label, url, any, change, networkIdle or fn.");
       if (any.some((u) => !Object.values(u).some(Boolean))) throw new HelmError("INVALID_ARGS", "An entry of any is empty.");
       const timeout = a.timeoutMs ?? 10_000;
-      const deadline = Date.now() + timeout;
+      let deadline = Date.now() + timeout;
       let seen: WaitEnd | null = null;
       // the page may have changed since the agent last saw it: that is the change it waits for
       if (a.change && !any.length && !a.within && store.lastSnapshot.get(ctx.tabId)?.session === viewer(ctx)) {
@@ -247,9 +304,18 @@ export const pageTools = {
       }
       let last = "";
       let idleSince = 0;
-      if (a.fn) await guardScript(ctx, a.fn);
+      const asking = Date.now();
+      const asked = a.fn ? await guardScript(ctx, a.fn) : undefined;
+      if (asked) deadline += Date.now() - asking;
       while (a.fn || a.networkIdle) {
         last = "";
+        // it runs again and again, and the yes was for this page only
+        if (asked && (await pageOf(ctx.tabId, 0, true)) !== asked)
+          throw new HelmError(
+            "DENIED",
+            "The page changed, so the script the user allowed there was stopped.",
+            "Look at the page and ask again.",
+          );
         if (a.fn && !(await evalInTab(ctx.tabId, a.fn, 0).catch(() => false))) last = "fn is falsy";
         if (!last && a.networkIdle) {
           if (!isNetworkIdle(ctx.tabId)) idleSince = 0;
@@ -293,6 +359,7 @@ export const pageTools = {
       }),
     // going somewhere acts on the tab, so it takes the tab's turn; the rest only reads or writes what is remembered
     scope: (a) => (a.action === "go" ? "tab" : "none"),
+    changes: false,
     async run(a, ctx) {
       if (a.action === "go") return ok(await goMemory(ctx.url, a.to ?? "", ctx.run));
       if (a.action === "find") {

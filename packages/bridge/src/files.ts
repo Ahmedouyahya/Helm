@@ -57,11 +57,19 @@ export interface UploadFile {
   base64: string;
 }
 
-/** browser_upload {paths} → {files:[{name,mimeType,base64}]}: the bridge reads local files for the extension. */
-export async function preprocessArgs(tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+/** The raw size of files that are already read. */
+export function uploadBytes(files: unknown): number {
+  return ((files as UploadFile[] | undefined) ?? []).reduce((n, f) => n + Math.floor((f.base64.length * 3) / 4), 0);
+}
+
+/**
+ * browser_upload {paths} → {files:[{name,mimeType,base64}]}: the bridge reads local files for the extension.
+ * `used`: what other uploads in the same message take up already.
+ */
+export async function preprocessArgs(tool: string, args: Record<string, unknown>, used = 0): Promise<Record<string, unknown>> {
   if (tool === "browser_upload" && Array.isArray(args.paths) && args.paths.length) {
     const inline = (args.files as UploadFile[] | undefined) ?? [];
-    let total = inline.reduce((n, f) => n + Math.floor((f.base64.length * 3) / 4), 0);
+    let total = used + uploadBytes(inline);
     const files: UploadFile[] = [];
     for (const given of args.paths as string[]) {
       const p = /^~[\\/]/.test(given) ? join(homedir(), given.slice(2)) : given;

@@ -102,7 +102,7 @@ The user may turn on Helm guard. Then:
 
 ## Updating Helm
 
-`browser_update { action: "check" }` says whether a newer Helm exists and where the Helm folder is. To install: run `npm run update` there, call `browser_update { action: "reload" }`, wait a few seconds, then continue; tell the user to restart you so the new bridge starts.
+`browser_update { action: "check" }` says whether a newer Helm exists and where the Helm folder is. Helm normally updates itself when idle. To do it now: `{ action: "install" }`, wait a few seconds, then continue; the bridge switches by itself and you keep your connection (on Windows with the next session).
 
 ## Names that repeat, and forms
 
@@ -152,6 +152,8 @@ When a task will come back (a weekly report, a sign-up to test, the same form ev
 - `browser_flow { action: "run", name, vars: { month: "May" } }` - replay. It returns `done`, or `paused` with the step it stopped on and why.
 - At a hand-off (or a failed step), do that part yourself, then `{ action: "resume", run }`. On a failed step, `skip: true` skips it and `replace: { tool, args }` runs a corrected step and saves it into the flow.
 
+When a later step needs something the page made up (an order number, a code), read it with `browser_read { selector, as: "order" }`, or `match: "Order #(\\d+)"` for a part of the text, and then use the value as usual. The saved flow types `{{order}}`, read afresh on every run.
+
 Steps are kept by label, so they survive reloads. Typed passwords are saved as `{{name}}` placeholders: pass them in `vars`, or better use a secret. A run started from the user's panel that reaches a hand-off waits for the user, not for you.
 
 ## Eco mode
@@ -165,8 +167,9 @@ The panel has its own assistant that the user can run with an API key or a local
 ## Consent, ownership, and stopping
 
 - **Helm-opened tabs** are autonomous. No prompt per click.
-- **The user's tabs** require `browser_tab_claim`; the decision is once / always this site / deny. Claims expire after 120 s.
+- **The user's tabs** require `browser_tab_claim`; the decision is once / this site for an hour / always this site / deny. Claims expire after 120 s.
 - **Sensitive sites** (banking, PayPal, password managers, Google account pages) ask for one extra approval per tab, even in a Helm tab. The list is editable in Settings.
+- **Read-only sites**: a `DENIED` that names the user's read-only list is final. Reading, scrolling and `browser_navigate` still work there; do not look for another way to click or type.
 - **Risky actions** (Pay, Buy, Transfer, Delete) can be confirmed if the user enabled that setting.
 - **Deep mode** is per tab and off unless the user turned on auto deep mode. It shows a browser debugging banner. Firefox has none: tools that need it answer `UNSUPPORTED`; do not retry or ask for it there.
 - **Stop/Takeover** is enforced in the browser. If a call returns `PAUSED`, wait for the user to resume or hand back. Do not retry in a loop.
@@ -186,7 +189,7 @@ The panel has its own assistant that the user can run with an API key or a local
 | Secrets | `browser_secrets`, then `browser_type { secret }` |
 | Monitoring | `browser_watch` (start / wait / list / stop) |
 | Safety | `browser_guard` (status / check) |
-| Helm itself | `browser_update` (check / reload) |
+| Helm itself | `browser_update` (check / install / reload) |
 | Capture | `browser_screenshot` (viewport/full/element/annotated), `browser_pdf`, `browser_download` |
 | Data | `browser_cookies`, `browser_storage`, `browser_network` (start/dump/har), `browser_console` |
 | Advanced | `browser_deep_mode`, `browser_cdp`, `browser_intercept`, `browser_emulate`, `browser_throttle`, `browser_dialogs`, `browser_eval`, `browser_inject` |

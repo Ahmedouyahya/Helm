@@ -230,7 +230,7 @@ export function UpdateBanner() {
       </span>
       {up.ready && !up.installing && (
         <Button size="sm" tone={busy ? "subtle" : "primary"} onClick={() => void req({ cmd: "reloadExtension" })}>
-          {t("update.reload")}
+          {t("update.install")}
         </Button>
       )}
       {!up.ready && !up.installing && (
@@ -470,6 +470,11 @@ function ApprovalCard({ a }: { a: Approval }) {
           <Button tone="primary" size="sm" onClick={() => decide("once")}>
             {t(a.kind === "claim" ? "ok.once" : "ok.allow")}
           </Button>
+          {a.kind === "claim" && (
+            <Button size="sm" onClick={() => decide("hour")}>
+              {t("ok.hour")}
+            </Button>
+          )}
           {(a.kind === "claim" || a.kind === "deep") && (
             <Button size="sm" onClick={() => decide("always")}>
               {t("ok.always")}

@@ -226,6 +226,52 @@ describe("flows: runs", () => {
     expect(second.calls).toEqual([]);
   });
 
+  it("a corrected step keeps its placeholders, so the rest of a list gets its own values", async () => {
+    const kept = async (text: string, given: string, safe?: object) => {
+      observe(601, "browser_type", { selector: "#old", text: "x" });
+      const f = await flows.saveLast(601, url, "list", 1);
+      Object.assign(f.steps[0] as object, { args: { selector: "#old", text }, optional: true });
+      f.vars = ["who"];
+      const sets = [{ who: "ann" }, { who: "bob" }];
+      const broken = ctx(601, (_t, a) => a.selector === "#old");
+      await expect(flows.runEach("list", broken.c, { sets, done: 0, total: 2 })).rejects.toThrow(/paused/);
+      const { c, calls } = ctx(601);
+      // the executor reports each step of a run back with the values that were typed
+      const run = async (tool: string, args: Record<string, unknown>) => {
+        const r = await c.run(tool, args);
+        flows.observe(tool, args, safe, { tabId: 601, url, owner: "agent-1", parent: c.activityId });
+        return r;
+      };
+      const replace = { tool: "browser_type", args: { selector: "#new", text: given } };
+      await flows.resumeFlow(flows.pausedRun(undefined), { ...c, run }, { replace });
+      expect(calls.map((x) => x.args.text).filter(Boolean)).toEqual(["ann", "bob"]);
+      const saved = flows.listFlows().find((x) => x.name === "list");
+      expect(saved?.steps).toMatchObject([{ args: { selector: "#new", text }, say: `Type ${text} into #new`, optional: true }]);
+      expect(saved?.vars).toEqual(["who"]);
+    };
+    await kept("{{who}}", "{{who}}");
+    // the agent wrote out the value of this run, and the field turned out to be a password field
+    await kept("{{who}}", "ann");
+    await kept("{{who}}", "{{who}}", { text: "•••" });
+  });
+
+  it("does not type the name of a value that a corrected step has no value for", async () => {
+    observe(601, "browser_type", { selector: "#old", text: "x" });
+    await flows.saveLast(601, url, "typo", 1);
+    await expect(flows.runFlow("typo", ctx(601, (t) => t === "browser_type").c)).rejects.toThrow(/paused/);
+    const { c, calls } = ctx(601);
+    const replace = { tool: "browser_type", args: { selector: "#new", text: "{{nmae}}" } };
+    await expect(flows.resumeFlow(flows.pausedRun(undefined), c, { replace })).rejects.toThrow(/\{\{nmae\}\}/);
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps hand-off steps at one place in the order they were given", async () => {
+    for (const s of ["#a", "#b"]) observe(202, "browser_click", { selector: s });
+    const hands = [1, 1, 7, 9].map((after, i) => ({ after, say: `h${i + 1}` }));
+    const f = await flows.saveLast(202, url, "hands", 2, hands);
+    expect(f.steps.map((s) => ("hand" in s ? s.hand : s.args.selector))).toEqual(["#a", "h1", "h2", "#b", "h3", "h4"]);
+  });
+
   it("tells the runs of a list apart without printing a password", async () => {
     const { c } = ctx(601);
     const r = await flows.runEach("lookup", c, { sets: [{ q: "ada", password: "hunter2" }], done: 0, total: 1 });
@@ -241,5 +287,87 @@ describe("flows: runs", () => {
     expect(flows.listFlows().find((f) => f.name === "edited")?.steps).toMatchObject([{ args: { selector: "#a" }, optional: true }]);
     await expect(flows.editFlow("edited", { removeStep: 0 })).rejects.toThrow();
     await expect(flows.editFlow("edited", { rename: "lookup" })).rejects.toThrow();
+  });
+});
+
+describe("flows: values read from the page", () => {
+  const read = (tab: number, name: string, value: string, extra: Record<string, unknown> = {}) =>
+    flows.observe("browser_read", { selector: "#order", as: name, ...extra }, undefined, {
+      tabId: tab,
+      url: "https://shop.test/cart",
+      owner: "agent-1",
+      value: { name, value },
+    });
+  /** A run whose reads find another value than the recording did. */
+  const later = (tab: number, value: string | null) => {
+    const r = ctx(tab);
+    const run = r.c.run;
+    r.c.run = async (tool, args) => {
+      const out = await run(tool, args);
+      if (tool !== "browser_read") return out;
+      if (value === null) throw new Error("Element not found");
+      return { ...out, value: { name: String(args.as), value } };
+    };
+    return r;
+  };
+
+  it("uses the new value wherever the recording used the old one", async () => {
+    bg.fake.addTab({ id: 701, url: "https://shop.test/cart" });
+    observe(701, "browser_click", { label: "Order 77" });
+    read(701, "order", "A-1001");
+    observe(701, "browser_type", { label: "Search", text: "find A-1001 now" });
+    observe(701, "browser_click", { label: "Order A-1001" });
+    observe(701, "browser_click", { label: "Order A-10012" });
+    const f = await flows.saveLast(701, "https://shop.test/cart", "Look up", 5);
+    expect(f.vars).toEqual([]);
+    expect(f.steps.slice(1).map((s) => ("hand" in s ? "" : s.say))).toEqual([
+      "Read {{order}} from #order",
+      'Type "find {{order}} now" into "Search"',
+      'Click "Order {{order}}"',
+      // another order, whose number only begins the same
+      'Click "Order A-10012"',
+    ]);
+    const { c, calls } = later(701, "B-2");
+    const r = await flows.runFlow("Look up", c);
+    expect(calls.map((x) => x.args.text ?? x.args.label).slice(2)).toEqual(["find B-2 now", "Order B-2", "Order A-10012"]);
+    expect(r.read).toEqual({ order: "B-2" });
+    expect(r.text).toContain('2. ✓ Read {{order}} from #order: "B-2"');
+  });
+
+  it("does the same while recording, and reports what each run of a list read", async () => {
+    bg.fake.addTab({ id: 702, url: "https://shop.test/cart" });
+    await flows.startRecording(702, "agent", "agent-1", "Track");
+    observe(702, "browser_type", { label: "Email", text: "a@x.com" });
+    // reading for the agent itself is no step, and nothing that got lost
+    observe(702, "browser_read", { selector: "#help" });
+    read(702, "n", "42");
+    observe(702, "browser_type", { label: "Count", text: "42" });
+    observe(702, "browser_click", { label: "Page 42" });
+    expect(flows.lostSteps("agent-1")).toBe("");
+    const f = await flows.stopRecording("agent-1");
+    // a short value only counts when it is all that was typed
+    expect(f?.steps.map((s) => ("hand" in s ? "" : (s.args.text ?? s.args.label)))).toEqual(["a@x.com", undefined, "{{n}}", "Page 42"]);
+    const r = await flows.runEach("Track", later(702, "7").c, { sets: [{}, {}], done: 0, total: 2 });
+    expect(r.text).toMatch(/Run 1 of 2 ✓ n: "7"\nRun 2 of 2 ✓ n: "7"/);
+  });
+
+  it("keeps the value over a pause, and says so when there is none", async () => {
+    bg.fake.addTab({ id: 703, url: "https://shop.test/cart" });
+    read(703, "code", "XK-9");
+    observe(703, "browser_type", { label: "Code", text: "XK-9" });
+    await flows.saveLast(703, "https://shop.test/cart", "Confirm", 2, [{ after: 1, say: "Look at the code" }]);
+    const { c, calls } = later(703, "ZZ-1");
+    expect((await flows.runFlow("Confirm", c)).done).toBe(false);
+    await flows.resumeFlow(flows.pausedRun(undefined), c, {});
+    expect(calls.at(-1)?.args.text).toBe("ZZ-1");
+
+    const none = later(703, null);
+    await expect(flows.runFlow("Confirm", none.c)).rejects.toThrow(/paused at step 1/);
+    const p = flows.pausedRun(undefined);
+    // the step that reads it is passed over: what comes next has nothing to type
+    const held = await flows.resumeFlow(p, none.c, { skip: true });
+    await expect(flows.resumeFlow(flows.pausedRun(p.run), none.c, {})).rejects.toThrow(/no value for \{\{code\}\}/);
+    expect(held.done).toBe(false);
+    expect(none.calls.some((x) => x.tool === "browser_type")).toBe(false);
   });
 });

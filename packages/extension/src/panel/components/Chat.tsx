@@ -1,5 +1,6 @@
 import { ArrowUp, Check, KeyRound, RotateCcw, Settings2, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CHAT_KEY } from "../../common/types.ts";
 import { t } from "../i18n/index.ts";
 import { type ChatConfig, DEFAULT_MODEL, DEFAULT_URL, type Provider, reason, runTurn } from "../lib/assistant.ts";
 import { useStore } from "../store.ts";
@@ -16,11 +17,12 @@ interface Saved {
   items: Item[];
   history: unknown[];
   provider: Provider;
+  /** last used: an automatic update leaves a recent chat alone (services/update.ts) */
+  at: number;
 }
 
 /** The key stays in this browser's local storage; the chat itself only lives as long as the browser session. */
 const CONFIG_KEY = "assistant";
-const CHAT_KEY = "assistantChat";
 /** Most chat lines kept on screen and in the session copy. */
 const MAX_ITEMS = 200;
 
@@ -130,8 +132,8 @@ function Setup({
             spellCheck={false}
           />
           <datalist id="claude-models">
-            <option value="claude-opus-5-5" />
-            <option value="claude-sonnet-5-5" />
+            <option value="claude-opus-5-6" />
+            <option value="claude-sonnet-5-6" />
             <option value="claude-haiku-5-5" />
           </datalist>
         </label>
@@ -204,7 +206,7 @@ function Conversation({ cfg, onEdit }: { cfg: ChatConfig; onEdit: () => void }) 
     });
   }, [cfg.provider]);
   const persist = (next: Item[]) => {
-    const saved: Saved = { items: next.slice(-MAX_ITEMS), history: history.current, provider: cfg.provider };
+    const saved: Saved = { items: next.slice(-MAX_ITEMS), history: history.current, provider: cfg.provider, at: Date.now() };
     // pictures make the copy large; past the session quota it is simply not kept
     void chrome.storage.session.set({ [CHAT_KEY]: saved }).catch(() => {});
   };

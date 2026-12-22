@@ -350,6 +350,7 @@ const CHOICES: Partial<Record<keyof Settings, readonly unknown[]>> = {
   closeMyTabs: ACCESS,
   downloads: ACCESS,
   uploads: ACCESS,
+  updates: ["off", "notify", "auto"],
 };
 
 function checkedSettings(patch: Partial<Settings>): Partial<Settings> {
@@ -366,6 +367,7 @@ function checkedSettings(patch: Partial<Settings>): Partial<Settings> {
 
 export async function panelRequest(r: PanelRequest): Promise<unknown> {
   await store.ready;
+  store.panelAt = Date.now();
   const handler = handlers[r.cmd] as (r: PanelRequest) => unknown;
   if (!handler) throw new HelmError("INVALID_ARGS", `Unknown panel command "${(r as { cmd?: unknown }).cmd}".`);
   return handler(r);

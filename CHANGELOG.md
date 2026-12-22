@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased: speed, modes and site memory
+## 0.2.0: speed, modes and site memory
 
 ### Added
 
@@ -9,7 +9,13 @@
 - **Targets that are not guessed.** `near` picks one of several elements that share a name by text from its row or card; snapshots show that text as `in="..."`. "Delete" with three matches is refused with the choices instead of clicking the first. Labels are also found inside frames, and an action gives a target that is still being drawn a moment to appear.
 - **A site map worth opening.** Helm also learns a site's menu and the names of its form fields. `browser_memory` can `go` to a remembered page in one call and `find` something in everything remembered. Steps that are gone are forgotten, and hints name the control they mean. Inspect → Map shows the pages as a tree with the current one marked, and you can search it, open pages, add notes and remove what is wrong.
 - **Flows:** run one for a list of values (`each`), steps that may be missing (`skip: "always"`), steps in tabs a flow opened, values asked for in the panel, undo while recording, and renaming, removing or relaxing steps of a saved flow.
-- **Updates in one click.** The panel says when a newer Helm is out or a newer build is on disk. **Update now**, or `browser_update {action:"install"}`, pulls, builds and reloads; a failed update puts the old version back. Settings → Updates can look once a day and install by itself; it is off until you turn it on. Tabs, watches and a recording survive the reload.
+- **Updates by themselves.** On by default: Helm looks every few hours, and installs and loads a new version when nobody is using it. Running bridges replace themselves with the new build without the agent losing its connection, so there is no reload and no restart (on Windows the bridge changes with the next session). Settings → Updates can only tell you, or never look. If updates were off, which used to be the default, they are switched to automatic once.
+- **Pairing without a step.** The build gives the bridge and the extension a shared secret, so a program of another user account can no longer pose as the extension. Firefox builds made on your computer need no `HELM_FIREFOX` any more.
+- **Read-only sites.** On sites you list, the agent can look and not change anything.
+- **"This site for 1 hour"** when an agent asks for one of your tabs, listed and revocable in Settings.
+- **Flows read values from the page.** `browser_read {selector, as: "order"}` keeps a value under a name, and saved flows use the new one on every run.
+- **Progress.** Clients that ask for it hear what a long call is doing, for example that it waits for your answer.
+- **Updates in one click.** The panel says when a newer Helm is out or a newer build is on disk. **Update**, or `browser_update {action:"install"}`, pulls, builds and reloads; a failed update puts the old version back. Tabs, watches and a recording survive the reload.
 - **Firefox** 140 and newer. Everything except deep mode works, and tools that need it say so at once. `npm run quickstart -- --browser firefox` sets it up; the bridge accepts Firefox only when told to (`HELM_FIREFOX=1`). Full-page and background-tab screenshots need no debugger there. `npm run e2e:firefox` runs the end-to-end suite in Firefox. See `docs/FIREFOX.md`.
 - **Tabs that look after themselves.** Each agent gets its own tab group, or all agents one window of their own behind yours. Tabs an agent leaves unused close after 30 minutes and yours are given back; pinned, playing and watched tabs stay, and so does the one in front of you. `browser_tab_close` can end a whole task: `{all:true, keep:[...]}` closes the agent's tabs, gives back yours and leaves the result open. The panel's Tabs view lists tabs by agent, keeps one open with a pin, and reopens closed ones.
 - **Settings for tabs and files.** Where agent tabs open, how they are grouped, when they close, how many one agent may have, and ask, allow or never for taking over your tabs, closing them, downloads and uploads. Files can go to a folder of their own.

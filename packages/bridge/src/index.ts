@@ -6,7 +6,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { configSnippet, parseCli, usage } from "./cli.ts";
 import { Hub } from "./hub/hub.ts";
 import { log } from "./log.ts";
-import { createMcpServer } from "./mcp.ts";
+import { createMcpServer, newSession } from "./mcp.ts";
+import { Pairing } from "./pair.ts";
+import { type Load, renewWhenBuilt, takeCarried } from "./renew.ts";
 
 /** Never linger on shutdown: a stuck socket must not keep a stale bridge holding the port. */
 const SHUTDOWN_DEADLINE_MS = 2_000;
@@ -24,14 +26,24 @@ async function main(): Promise<void> {
     return void process.stdout.write(`${JSON.stringify(configSnippet(entry, opts.port, opts.shape ?? "common", opts.firefox), null, 2)}\n`);
   }
 
-  const hub = new Hub({ port: opts.port, allowedIds: opts.allowedIds, token: opts.token, firefox: opts.firefox });
+  const carried = takeCarried();
+  const session = carried?.session ?? newSession();
+  const load: Load = { active: 0, last: Date.now() };
+  const hub = new Hub({
+    port: opts.port,
+    allowedIds: opts.allowedIds,
+    token: opts.token,
+    firefox: opts.firefox,
+    pairing: new Pairing(),
+    sessions: carried?.sessions,
+  });
   try {
     await hub.start();
   } catch (e) {
     // keep serving MCP so the agent gets a clear NOT_CONNECTED error instead of a dead server; calls retry the start
     log.error(String((e as Error).message ?? e));
   }
-  const server = createMcpServer(hub);
+  const server = createMcpServer(hub, session, load);
   const transport = new StdioServerTransport();
 
   let stopping = false;
@@ -62,6 +74,16 @@ async function main(): Promise<void> {
   }, PARENT_POLL_MS).unref();
 
   await server.connect(transport);
+  // the agent keeps the list it got from the bridge before this one: a new version may have other tools
+  if (carried) await server.sendToolListChanged().catch(() => {});
+  renewWhenBuilt({
+    entry: realpathSync(fileURLToPath(import.meta.url)),
+    load,
+    busy: () => stopping || hub.busy,
+    carried: () => ({ session, sessions: hub.sessions }),
+    stop: () => hub.stop(),
+    start: () => hub.start(),
+  });
   log.info(`helm-bridge ${VERSION} ready (MCP on stdio, ${hub.mode})`);
 }
 

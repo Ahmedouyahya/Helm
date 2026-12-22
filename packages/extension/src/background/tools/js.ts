@@ -3,7 +3,16 @@ import { NAV_LOAD_TIMEOUT_MS } from "../core/config.ts";
 import { store } from "../core/store.ts";
 import { currentTab } from "../services/agent-tabs.ts";
 import { readHookLogs } from "../services/console.ts";
-import { bare, cookieScope, cookieUrl, guardSensitiveHosts, hostOf, receives, requireInScope } from "../services/cookies.ts";
+import {
+  bare,
+  cookieScope,
+  cookieUrl,
+  guardSensitiveHosts,
+  hostOf,
+  receives,
+  requireInScope,
+  requireWritable,
+} from "../services/cookies.ts";
 import { evalInTab } from "../services/eval.ts";
 import { getTab, navCount, sendStable, snapshotText, viewer, waitForCommit, waitForLoad } from "../services/page.ts";
 import { guardScript, ok } from "./common.ts";
@@ -138,6 +147,7 @@ export const jsTools = {
         if (!curl) throw new HelmError("INVALID_ARGS", "set needs a url or domain.");
         const targets = [hostOf(curl), ...(c.domain ? [c.domain] : [])];
         for (const t of targets) requireInScope(t, scope);
+        requireWritable([c.domain ? { domain: c.domain } : { domain: hostOf(curl), hostOnly: true }]);
         await guardSensitiveHosts(targets, scope, ctx.agent, ctx.signal);
         const r = await chrome.cookies.set({
           url: curl,
@@ -156,6 +166,7 @@ export const jsTools = {
       if (a.action === "remove" && !a.name) throw new HelmError("INVALID_ARGS", "remove needs name (use action clear to remove all).");
       const list = await visible();
       const targets = a.action === "remove" && a.name ? list.filter((c) => c.name === a.name) : list;
+      requireWritable(targets);
       for (const c of targets) await chrome.cookies.remove({ url: cookieUrl(c), name: c.name, storeId: c.storeId });
       return ok(`Removed ${targets.length} cookie(s).`);
     },
@@ -171,6 +182,7 @@ export const jsTools = {
           : say(`Reading ${where}`, `Read ${where}`);
     },
     scope: "tab",
+    changes: (a) => a.action === "set" || a.action === "remove" || a.action === "clear",
     async run(a, ctx) {
       const r = await sendStable(ctx.tabId, 0, "storage", a, 20_000);
       return ok(r.text);
@@ -188,6 +200,7 @@ export const jsTools = {
       });
     },
     scope: "tab",
+    changes: (a) => a.action === "restore",
     run: (a, ctx) =>
       withCheckpoints(async (all) => {
         if (a.action === "list") {
@@ -263,6 +276,7 @@ async function restoreCheckpoint(cp: Checkpoint, tabId: number, agent: string, s
   const scope = await cookieScope();
   requireInScope(host, scope);
   await guardSensitiveHosts([host, ...cp.cookies.map((c) => c.domain)], scope, agent, signal);
+  requireWritable([{ domain: host, hostOnly: true }, ...cp.cookies.filter((c) => receives(host, c))]);
   for (const c of await chrome.cookies.getAll({ url: cp.url })) {
     if (receives(host, c)) await chrome.cookies.remove({ url: cookieUrl(c), name: c.name, storeId: c.storeId });
   }

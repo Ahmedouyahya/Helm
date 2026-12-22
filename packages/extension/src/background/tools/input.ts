@@ -284,6 +284,7 @@ export const inputTools = {
       return say(`Scrolling ${what}`, `Scrolled ${what}`);
     },
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const { frameId, t } = target(a);
       const c = a.container ? target({ ref: a.container }) : null;
@@ -300,6 +301,7 @@ export const inputTools = {
   browser_hover: {
     describe: (a) => say(`Hovering ${targetName(a)}`, `Hovered ${targetName(a)}`),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const { frameId, t } = await aim(ctx, a);
       if (await wantsTrusted(ctx, a.trusted, frameId)) {
@@ -333,6 +335,7 @@ export const inputTools = {
   browser_focus: {
     describe: (a) => say(`Focusing ${targetName(a)}`, `Focused ${targetName(a)}`),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const { frameId, t } = target(a);
       const r = await act(ctx, "focus", t, { frameId, snapshot: false });

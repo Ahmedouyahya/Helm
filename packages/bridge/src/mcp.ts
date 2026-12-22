@@ -16,9 +16,10 @@ import {
 } from "@helm/shared";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { preprocessArgs, writeFiles } from "./files.ts";
+import { preprocessArgs, uploadBytes, writeFiles } from "./files.ts";
 import type { ToolCaller } from "./hub/hub.ts";
 import { log } from "./log.ts";
+import type { Load } from "./renew.ts";
 import { helmFolder } from "./update.ts";
 
 export const INSTRUCTIONS = `Helm drives the user's real, logged-in browser.
@@ -28,7 +29,7 @@ No sleeps: every action and every page open already waits until the page has set
 No ref yet? Act by label with the text as the page shows it, in frames too. When several things share a name, add near with text from the right row or card (snapshots show it as in="…").
 Forms: browser_fill sets all fields in one call and can submit.
 Site memory: the first result on a page Helm has seen before ends with "Site memory for …", what worked there on earlier visits. Treat it as hints and prefer those steps. browser_memory {action:"go"} opens a remembered page in one call, "find" searches everything remembered, and "note" keeps what you had to learn the hard way.
-Repeated work: browser_flow {action:"list"} first; save what you did as a flow, and run it with each:[…] for a list of items.
+Repeated work: browser_flow {action:"list"} first; save what you did as a flow, and run it with each:[…] for a list of items. When a later step needs something the page shows (an order number), read it with browser_read {selector, as:"order"}: the flow reads it afresh on every run.
 Secrets: for a password, card number or other value the user saved in Helm, call browser_type with secret:"<name>" instead of text. Helm types it and you never see it; browser_secrets lists the names. Never ask the user to paste a secret into the chat.
 Monitoring: to wait for something to happen on a page (a new message, an order, a status change), do not poll with snapshots. Start browser_watch once, then call it with action:"wait" in a loop; each call blocks until there is new text or its timeout.
 Files: browser_upload takes the page's own upload button; after a click that downloads, browser_download {action:"wait"} returns the file's full path.
@@ -37,12 +38,16 @@ Use browser_read for long text, browser_batch for known multi-step flows, browse
 If a call returns PAUSED, the user pressed Stop: wait for them, do not loop.
 ${UNTRUSTED_NOTE}`;
 
-export function createMcpServer(hub: ToolCaller): Server {
+/** While a call runs, clients that count from the last sign of life hear from it at least this often. */
+const HEARTBEAT_MS = 5_000;
+
+export const newSession = (): SessionInfo => ({ id: randomUUID().slice(0, 8), label: process.env.HELM_AGENT_LABEL || "Agent" });
+
+export function createMcpServer(hub: ToolCaller, session: SessionInfo = newSession(), load: Load = { active: 0, last: 0 }): Server {
   const server = new Server(
     { name: "helm", version: VERSION, title: "Helm browser control" },
-    { capabilities: { tools: {} }, instructions: INSTRUCTIONS },
+    { capabilities: { tools: { listChanged: true } }, instructions: INSTRUCTIONS },
   );
-  const session: SessionInfo = { id: randomUUID().slice(0, 8), label: process.env.HELM_AGENT_LABEL || "Agent" };
   server.oninitialized = () => {
     const client = server.getClientVersion();
     if (client?.name && !process.env.HELM_AGENT_LABEL) session.label = prettyClient(client.name);
@@ -59,11 +64,59 @@ export function createMcpServer(hub: ToolCaller): Server {
     };
   });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed }));
-  server.setRequestHandler(CallToolRequestSchema, async (req) => callTool(hub, session, req.params.name, req.params.arguments));
+  server.setRequestHandler(CallToolRequestSchema, async (req, { signal, sendNotification }) => {
+    const token = req.params._meta?.progressToken;
+    const report =
+      token === undefined
+        ? undefined
+        : reporter((progress, message) =>
+            sendNotification({ method: "notifications/progress", params: { progressToken: token, progress, message } }),
+          );
+    load.active++;
+    try {
+      return await callTool(hub, session, req.params.name, req.params.arguments, signal, report?.say);
+    } finally {
+      report?.end();
+      load.active--;
+      load.last = Date.now();
+    }
+  });
   return server;
 }
 
-export async function callTool(hub: ToolCaller, session: SessionInfo, name: string, rawArgs: unknown): Promise<CallToolResult> {
+/** MCP progress for one call: what it is doing when that changes, and a sign of life in between. */
+function reporter(send: (progress: number, message: string) => Promise<void>): { say(text: string): void; end(): void } {
+  const started = Date.now();
+  let step = 0;
+  let what = "Working";
+  let ended = false;
+  const post = (message: string) => {
+    // the number only has to grow; how much of a call is left nobody knows
+    if (!ended) void send(++step, message).catch(() => {});
+  };
+  const beat = setInterval(() => post(`${what} (${Math.round((Date.now() - started) / 1000)} s)`), HEARTBEAT_MS);
+  beat.unref();
+  return {
+    say(text) {
+      what = text;
+      post(text);
+      beat.refresh();
+    },
+    end() {
+      ended = true;
+      clearInterval(beat);
+    },
+  };
+}
+
+export async function callTool(
+  hub: ToolCaller,
+  session: SessionInfo,
+  name: string,
+  rawArgs: unknown,
+  signal?: AbortSignal,
+  onProgress?: (text: string) => void,
+): Promise<CallToolResult> {
   const started = Date.now();
   try {
     if (!isToolName(name)) throw new HelmError("INVALID_ARGS", `Unknown tool "${name}".`, "Call tools/list to see Helm's browser_* tools.");
@@ -72,9 +125,17 @@ export async function callTool(hub: ToolCaller, session: SessionInfo, name: stri
     const args = await preprocessArgs(name, { ...(v.args as Record<string, unknown>) });
     if (name === "browser_batch") {
       // batch steps that upload local files need the bridge to read them first
-      args.steps = await Promise.all(batchSteps(args).map(async (s) => ({ ...s, args: await preprocessArgs(s.tool, s.args ?? {}) })));
+      // they all travel in one message, so the limit on uploads is for the whole batch
+      const steps: BatchStep[] = [];
+      let used = 0;
+      for (const s of batchSteps(args)) {
+        const ready = await preprocessArgs(s.tool, s.args ?? {}, used);
+        if (s.tool === "browser_upload") used += uploadBytes(ready.files);
+        steps.push({ ...s, args: ready });
+      }
+      args.steps = steps;
     }
-    const data = await hub.call(name, args, toolTimeout(name), session);
+    const data = await hub.call(name, args, toolTimeout(name), session, signal, onProgress);
     // Only write paths this call asked for: whatever answers on the socket never chooses where files go.
     const saved = await writeFiles(data.files, requestedPaths(name, args));
     let text = saved.length ? `${data.text}\n${saved.join("\n")}` : data.text;

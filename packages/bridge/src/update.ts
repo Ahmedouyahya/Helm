@@ -13,6 +13,8 @@ export function helmFolder(entry: string = fileURLToPath(import.meta.url)): stri
 const OUTPUT_CHARS = 1500;
 let running: Promise<{ ok: boolean; text: string }> | null = null;
 
+export const updating = (): boolean => running !== null;
+
 /**
  * Run `npm run update` in the folder this bridge was started from. The request carries nothing: what is
  * run, and where it pulls from (the checkout's own upstream), was fixed when the user cloned Helm.

@@ -35,7 +35,6 @@ export function SettingsView() {
   const activityCount = useStore((s) => s.activity.length);
   const state = useStore((s) => s.state);
   const [port, setPort] = useState(String(state?.settings.port ?? DEFAULT_PORT));
-  const [sens, setSens] = useState("");
   const [token, setToken] = useState(state?.settings.token ?? "");
   const [sites, setSites] = useState<MemorySite[]>([]);
   useEffect(() => setPort(String(state?.settings.port ?? DEFAULT_PORT)), [state?.settings.port]);
@@ -268,45 +267,13 @@ export function SettingsView() {
             <Toggle label={t("set.sensitive")} checked={s.guardSensitive} onChange={(v) => set({ guardSensitive: v })} />
           </Row>
           <div className={cx("py-2", !s.guardSensitive && "opacity-50")}>
-            <div className="flex flex-wrap gap-1">
-              {s.sensitiveSites.map((p) => (
-                <span
-                  key={p}
-                  className="inline-flex items-center gap-1 rounded-md border hairline bg-ink px-1.5 py-0.5 font-mono text-[11px]"
-                >
-                  <span dir="ltr">{p}</span>
-                  <button
-                    type="button"
-                    aria-label={t("set.remove", { x: p })}
-                    className="text-faint hover:text-bad"
-                    onClick={() => set({ sensitiveSites: s.sensitiveSites.filter((x) => x !== p) })}
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
-            <form
-              className="mt-2 flex gap-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const v = sens.trim().toLowerCase();
-                if (v && !s.sensitiveSites.includes(v)) set({ sensitiveSites: [...s.sensitiveSites, v] });
-                setSens("");
-              }}
-            >
-              <input
-                value={sens}
-                onChange={(e) => setSens(e.target.value)}
-                placeholder={t("set.sitePattern")}
-                aria-label={t("set.addSite")}
-                className="h-7 min-w-0 flex-1 rounded-[8px] border hairline bg-ink px-2 text-[12px] outline-none placeholder:text-faint focus:border-cyan/50"
-              />
-              <Button size="sm" type="submit">
-                {t("set.add")}
-              </Button>
-            </form>
+            <SiteList label={t("set.addSite")} sites={s.sensitiveSites} onChange={(sensitiveSites) => set({ sensitiveSites })} />
           </div>
+          <Row title={t("set.readOnly")} hint={t("set.readOnlyHint")}>
+            <div className="basis-full">
+              <SiteList label={t("set.addReadOnly")} sites={s.readOnlySites} onChange={(readOnlySites) => set({ readOnlySites })} />
+            </div>
+          </Row>
         </Card>
       </section>
 
@@ -344,9 +311,17 @@ export function SettingsView() {
       <section>
         <SectionTitle title={t("set.grants")} />
         <Card>
-          {state.grants.length ? (
-            state.grants.map((g) => (
-              <Row key={g} title={g}>
+          {state.grants.length || state.hourGrants.length ? (
+            [...state.hourGrants, ...state.grants.map((origin) => ({ origin, until: 0 }))].map(({ origin: g, until }) => (
+              <Row
+                key={`${g} ${until}`}
+                title={g}
+                hint={
+                  until
+                    ? t("set.grantUntil", { t: new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) })
+                    : undefined
+                }
+              >
                 <IconButton
                   label={t("set.revoke", { x: g })}
                   className="size-7"
@@ -443,6 +418,59 @@ export function SettingsView() {
       </section>
     </div>
   );
+}
+
+/** Host patterns as chips, with a field to add one. */
+function SiteList({ label, sites, onChange }: { label: string; sites: string[]; onChange: (sites: string[]) => void }) {
+  const [text, setText] = useState("");
+  return (
+    <>
+      <div className="flex flex-wrap gap-1">
+        {sites.map((p) => (
+          <span key={p} className="inline-flex items-center gap-1 rounded-md border hairline bg-ink px-1.5 py-0.5 font-mono text-[11px]">
+            <span dir="ltr">{p}</span>
+            <button
+              type="button"
+              aria-label={t("set.remove", { x: p })}
+              className="text-faint hover:text-bad"
+              onClick={() => onChange(sites.filter((x) => x !== p))}
+            >
+              <X className="size-3" />
+            </button>
+          </span>
+        ))}
+      </div>
+      <form
+        className={cx("flex gap-1.5", sites.length > 0 && "mt-2")}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const v = sitePattern(text);
+          if (v && !sites.includes(v)) onChange([...sites, v]);
+          setText("");
+        }}
+      >
+        <input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder={t("set.sitePattern")}
+          aria-label={label}
+          className="h-7 min-w-0 flex-1 rounded-[8px] border hairline bg-ink px-2 text-[12px] outline-none placeholder:text-faint focus:border-cyan/50"
+        />
+        <Button size="sm" type="submit">
+          {t("set.add")}
+        </Button>
+      </form>
+    </>
+  );
+}
+
+/** People paste addresses: https://mail.example.com/inbox means mail.example.com. */
+function sitePattern(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:\/\//, "")
+    .replace(/[/?#:].*$/, "");
 }
 
 /** Firefox grants this only from a click in Helm's own page, so it is a permission here and not a Helm setting. */
@@ -673,7 +701,7 @@ function UpdateRow() {
       : up?.ready
         ? t("update.ready")
         : latest
-          ? t("update.new", { v: latest })
+          ? [t("update.new", { v: latest }), up?.note].filter(Boolean).join(" ")
           : info?.error || (info ? t("update.newest") : t("update.checkHint")));
   return (
     <>
@@ -681,7 +709,7 @@ function UpdateRow() {
         <div className="flex shrink-0 gap-1.5">
           {up?.ready ? (
             <Button size="sm" onClick={() => void req({ cmd: "reloadExtension" })}>
-              <RotateCw className="size-3.5" /> {t("update.reload")}
+              {t("update.install")}
             </Button>
           ) : (
             latest && (

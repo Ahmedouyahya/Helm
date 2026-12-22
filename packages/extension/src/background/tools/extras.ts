@@ -57,6 +57,7 @@ export const extraTools = {
       }),
     // starting a watch reads a tab, so it needs the tab's grant and its turn; waiting must not hold the tab
     scope: (a) => (a.action === "start" ? "tab" : "none"),
+    changes: false,
     async run(a, ctx) {
       if (a.action === "start") return ok(await startWatch(ctx.tabId, ctx, a));
       if (a.action === "list") return ok(await listWatches(ctx));
@@ -94,7 +95,7 @@ export const extraTools = {
         if (!r.ready) return ok(r.text);
         reloadSoon();
         return ok(
-          `${r.text}\nThe extension reloads now; the connection comes back by itself in a few seconds. This session's bridge is still the old one: it works, and the new one starts with the next agent session.`,
+          `${r.text}\nThe extension reloads now and the connection comes back by itself in a few seconds. The running bridge switches to the new version by itself when it is idle (on Windows, with the next agent session). Nothing else to do.`,
         );
       }
       reloadSoon();
@@ -124,6 +125,7 @@ export const extraTools = {
       ...(a.replace && "text" in a.replace.args ? { replace: { ...a.replace, args: { ...a.replace.args, text: "•••" } } } : {}),
     }),
     scope: (a) => (["run", "resume", "record", "save"].includes(a.action) ? "tab" : "none"),
+    changes: false,
     tabOf: (a) => {
       if (a.action !== "resume") return undefined;
       try {

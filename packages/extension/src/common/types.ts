@@ -61,8 +61,12 @@ export interface Settings {
   downloadFolder: string;
   /** files from this computer the agent attaches to a page */
   uploads: Access;
-  /** newer versions of Helm. off: only when asked. notify: look once a day. auto: also install and load them */
+  /** sites (host patterns) where the agent may look and not change anything */
+  readOnlySites: string[];
+  /** newer versions of Helm. off: only when asked. notify: look for them. auto: also install and load them */
   updates: "off" | "notify" | "auto";
+  /** which defaults the stored settings were made with (core/store.ts migrateSettings) */
+  rev: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -95,8 +99,13 @@ export const DEFAULT_SETTINGS: Settings = {
   downloads: "allow",
   downloadFolder: "",
   uploads: "allow",
-  updates: "off",
+  readOnlySites: [],
+  updates: "auto",
+  rev: 1,
 };
+
+/** The assistant's chat, in session storage: an automatic update does not throw away one that is in use. */
+export const CHAT_KEY = "assistantChat";
 
 /** Longest single wait the worker times for a hidden page (content/wait.ts sleep). */
 export const TICK_MAX_MS = 5_000;
@@ -189,7 +198,8 @@ export interface Approval {
   expires: number;
 }
 
-export type ApprovalDecision = "once" | "always" | "deny";
+/** hour: the site for one hour, only for taking over a tab */
+export type ApprovalDecision = "once" | "hour" | "always" | "deny";
 
 export interface TabView {
   id: number;
@@ -320,6 +330,8 @@ export interface PanelState {
   task: TaskInfo | null;
   settings: Settings;
   grants: string[];
+  /** sites allowed for a while, and until when */
+  hourGrants: { origin: string; until: number }[];
   tourSeen: boolean;
   netCapture: number[];
   watches: WatchView[];

@@ -6,6 +6,7 @@ interface Entry {
   /** the link the call was sent on; a link that goes away fails exactly its own calls */
   link: object;
   timer: NodeJS.Timeout;
+  onProgress?: (text: string) => void;
   resolve: (d: ToolResultData) => void;
   reject: (e: HelmError) => void;
 }
@@ -27,15 +28,27 @@ export class PendingCalls {
   }
 
   /** Register a call; `onTimeout` runs (after the entry is gone) when it outlives `timeoutMs`. */
-  add(id: string, tool: string, link: object, timeoutMs: number, onTimeout: () => void): Promise<ToolResultData> {
+  add(
+    id: string,
+    tool: string,
+    link: object,
+    timeoutMs: number,
+    onTimeout: () => void,
+    onProgress?: (text: string) => void,
+  ): Promise<ToolResultData> {
     return new Promise<ToolResultData>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.calls.delete(id)) return;
         onTimeout();
         reject(new HelmError("TIMEOUT", `${tool} did not finish within ${Math.round(timeoutMs / 1000)} s.`));
       }, timeoutMs);
-      this.calls.set(id, { tool, started: Date.now(), link, timer, resolve, reject });
+      this.calls.set(id, { tool, started: Date.now(), link, timer, onProgress, resolve, reject });
     });
+  }
+
+  /** The browser says what a call is doing now. */
+  progress(id: string, text: string): void {
+    this.calls.get(id)?.onProgress?.(text);
   }
 
   /** Settle a call from a result frame. Returns what settled, or null for an unknown id. */

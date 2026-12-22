@@ -51,4 +51,6 @@ export const FLOW_TOOLS = [
   "browser_expect",
   "browser_history",
   "browser_focus",
+  // only with `as`: it reads a value for the steps after it
+  "browser_read",
 ] as const;

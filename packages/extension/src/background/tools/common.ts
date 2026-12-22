@@ -146,6 +146,11 @@ export function takeActedOn(activityId: string): Acted | undefined {
   return t;
 }
 
+/** For a tool that acts on nothing but names a place a flow has to find again. */
+export function noteActedOn(activityId: string, on: Acted): void {
+  actedOn.set(activityId, on);
+}
+
 /** Trusted input goes to coordinates of the page itself, so there the frame has to be known before anything is done. */
 export async function aim(ctx: Ctx, a: Target): Promise<{ frameId: number; t: Target }> {
   const base = target(a);
@@ -186,9 +191,10 @@ function pressSites(code: string): string {
 /**
  * With "Ask before risky clicks" on: a script can click too, and what it clicks cannot be told beforehand, so the
  * user is asked about one that looks like it does. It is a guardrail for an honest agent: code can hide a click.
+ * Returns the page the yes is for, or nothing when nobody had to be asked.
  */
-export async function guardScript(ctx: Ctx, code: string, frameId = 0): Promise<void> {
-  if (!store.settings.confirmRisky || code.search(PRESSES) < 0) return;
+export async function guardScript(ctx: Ctx, code: string, frameId = 0): Promise<string | undefined> {
+  if (!store.settings.confirmRisky || code.search(PRESSES) < 0) return undefined;
   // nothing about the script itself is looked at again, so here every change of the address counts
   const before = await pageOf(ctx.tabId, frameId, true);
   const answer = await requestApproval("risky", ctx.tabId, {
@@ -204,6 +210,7 @@ export async function guardScript(ctx: Ctx, code: string, frameId = 0): Promise<
       "The page changed while the user was deciding, so the script did not run.",
       "Look at the page and ask again.",
     );
+  return before;
 }
 
 /** Tools whose successful actions site memory keeps. */

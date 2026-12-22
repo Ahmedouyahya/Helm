@@ -59,6 +59,7 @@ export const powerTools = {
         dump: ["Reading the network log", "Read the network log"],
       }),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const tabId = ctx.tabId;
       switch (a.action) {
@@ -155,6 +156,7 @@ export const powerTools = {
   browser_throttle: {
     describe: (a) => say(`Throttling the network (${a.preset ?? "custom"})`, `Throttled the network (${a.preset ?? "custom"})`),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       await enableDomain(ctx.tabId, "Network");
       const base = a.preset ? PRESETS[a.preset] : PRESETS.none;
@@ -179,6 +181,7 @@ export const powerTools = {
         ? say("Resetting emulation", "Reset emulation")
         : say(`Emulating ${a.device ?? "device settings"}`, `Emulated ${a.device ?? "device settings"}`),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const t = ctx.tabId;
       const done: string[] = [];
@@ -256,6 +259,7 @@ export const powerTools = {
     describe: (a) =>
       a.policy || a.action === "set" ? say("Setting the dialog policy", "Set the dialog policy") : say("Listing dialogs", "Listed dialogs"),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const m = store.meta(ctx.tabId);
       if (a.policy || a.action === "set") {
@@ -310,6 +314,7 @@ export const powerTools = {
     describe: (a) => say(`Running ${a.steps.length} steps`, `Ran ${a.steps.length} steps`),
     redact: (a) => ({ ...a, steps: a.steps.length }),
     scope: "tab",
+    changes: false,
     async run(a, ctx) {
       const lines: string[] = [];
       const stop = a.stopOnError !== false;

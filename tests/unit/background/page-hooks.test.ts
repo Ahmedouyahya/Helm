@@ -127,14 +127,16 @@ describe("pending work hook", () => {
 
   it("stops counting a timer chain after two links, so polling loops do not hold actions up", async () => {
     let links = 0;
+    let next = 0;
     const loop = () => {
       links++;
-      window.setTimeout(loop, 5);
+      next = window.setTimeout(loop, 5);
     };
-    window.setTimeout(loop, 5);
+    next = window.setTimeout(loop, 5);
     await wait(80);
     expect(links).toBeGreaterThan(3);
     expect(busy()).toBe(0);
+    window.clearTimeout(next); // or it runs on after the page is gone
   });
 
   it("forgets a timeout cancelled with clearInterval (they share one id pool)", () => {

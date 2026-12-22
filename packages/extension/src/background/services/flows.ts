@@ -15,6 +15,11 @@ import { frameWith } from "./await.ts";
  */
 
 type ActStep = Extract<FlowStep, { tool: string }>;
+/** A value a step read from the page (browser_read with `as`). */
+interface ReadValue {
+  name: string;
+  value: string;
+}
 const TOOLS = new Set<string>(FLOW_TOOLS);
 /** Arguments that describe one call, not the step: dropped when a step is saved. */
 const TRANSIENT = new Set(["tabId", "snapshot", "pace", "ref", "frameId", "x", "y"]);
@@ -63,7 +68,9 @@ let flows: Flow[] = [];
 let recordings: Recording[] = [];
 let paused: PausedRun[] = [];
 /** The last steps each tab did and the page each was done on, for "save the last N". */
-const recent = new Map<number, { step: ActStep; url: string }[]>();
+const recent = new Map<number, { step: ActStep; url: string; value?: ReadValue }[]>();
+/** What recordings read from pages so far, by owner. In memory only: it is page text. */
+const readSoFar = new Map<string, Record<string, string>>();
 /** The tabs of the runs in progress; a tab a step opens joins its opener's run. */
 const running = new Map<string, number[]>();
 /** What the replayed step of a run turned out to be, for a corrected step that is to be kept. */
@@ -154,7 +161,7 @@ export function listFlows(): Flow[] {
 
 /** Turn a successful call into a replayable step, or null when it cannot be replayed safely. */
 export function toStep(tool: string, args: Record<string, unknown>, safeArgs: unknown, target?: Target): ActStep | null {
-  if (!TOOLS.has(tool)) return null;
+  if (!TOOLS.has(tool) || !repeats(tool, args)) return null;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) if (!TRANSIENT.has(k) && v !== undefined) out[k] = v;
   // a box to scroll, or an assertion about an element, named by a ref: nothing to find it by later
@@ -182,6 +189,35 @@ export function toStep(tool: string, args: Record<string, unknown>, safeArgs: un
     if (hidden) out.text = `{{${slug(label || "password")}}}`;
   }
   return { tool, args: out, say: describeStep(tool, out, label) };
+}
+
+/** Reading for the agent's own eyes is no step of a flow; reading a value for the next steps is. */
+const repeats = (tool: string, args: Record<string, unknown>) => tool !== "browser_read" || typeof args.as === "string";
+
+const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Where a step used something an earlier step read, it gets the {{name}}: the next run reads another value. A very
+ * short value (a count, a letter) turns up by chance too, so it only counts as all of what was typed or chosen.
+ */
+function withRead(step: ActStep, known: Record<string, string>): ActStep {
+  const names = Object.entries(known).sort((a, b) => b[1].length - a[1].length);
+  if (!names.length) return step;
+  const swap = (v: unknown, whole: boolean): unknown => {
+    if (typeof v === "string")
+      return names.reduce((s, [name, value]) => {
+        if (value.length < 3) return whole && s === value ? `{{${name}}}` : s;
+        return s.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(value)}(?![\\p{L}\\p{N}])`, "gu"), () => `{{${name}}}`);
+      }, v);
+    if (Array.isArray(v)) return v.map((x) => swap(x, whole));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x, whole)]));
+    return v;
+  };
+  const args = Object.fromEntries(
+    Object.entries(step.args).map(([k, v]) => [k, k === "as" || k === "match" ? v : swap(v, k === "text" || k === "values")]),
+  );
+  if (JSON.stringify(args) === JSON.stringify(step.args)) return step;
+  return { ...step, args, say: describeStep(step.tool, args, labelOf(args)) };
 }
 
 const slug = (s: string) =>
@@ -225,6 +261,8 @@ function describeStep(tool: string, a: Record<string, unknown>, label?: string):
       return `Hover ${what}`;
     case "browser_wait_for":
       return `Wait for ${truncate(String(a.text ?? a.label ?? a.selector ?? a.url ?? (a.textGone ? `"${a.textGone}" to go` : "the page")), 40)}`;
+    case "browser_read":
+      return `Read {{${String(a.as)}}} from ${what || "the page"}`;
     case "browser_expect":
       return "Check the page";
     default:
@@ -246,7 +284,7 @@ export function observe(
   tool: string,
   args: Record<string, unknown>,
   safeArgs: unknown,
-  c: { tabId: number; url?: string; from?: string; owner: string; parent?: string; target?: Target },
+  c: { tabId: number; url?: string; from?: string; owner: string; parent?: string; target?: Target; value?: ReadValue },
 ): string {
   if (c.tabId < 0) return "";
   const step = asHandOff(tool, args, c.target) ?? toStep(tool, args, safeArgs, c.target);
@@ -256,15 +294,17 @@ export function observe(
   }
   const rec = recordings.find((r) => r.tabs.includes(c.tabId) && r.owner === c.owner && r.by === "agent");
   if (rec) {
-    if (step && !isFull(rec)) rec.steps.push("tool" in step ? inTab(step, rec.tabs.indexOf(c.tabId)) : step);
-    else if (!step && (LOST.has(tool) || TOOLS.has(tool))) rec.lost.push(tool);
+    const known = readSoFar.get(rec.owner) ?? {};
+    if (step && !isFull(rec)) rec.steps.push("tool" in step ? inTab(withRead(step, known), rec.tabs.indexOf(c.tabId)) : step);
+    else if (!step && (LOST.has(tool) || (TOOLS.has(tool) && repeats(tool, args)))) rec.lost.push(tool);
     else if (!step) return "";
+    if (c.value) readSoFar.set(rec.owner, { ...known, [c.value.name]: c.value.value });
     void saveSession();
     publish();
   }
   if (!step || !("tool" in step)) return "";
   const list = recent.get(c.tabId) ?? [];
-  list.push({ step, url: c.from ?? c.url ?? "" });
+  list.push({ step, url: c.from ?? c.url ?? "", ...(c.value ? { value: c.value } : {}) });
   if (list.length > FLOW_LIMITS.recent) list.shift();
   recent.set(c.tabId, list);
   if (rec || c.parent) return "";
@@ -397,6 +437,7 @@ export async function startRecording(
       "Wait until that recording is saved, or use another tab.",
     );
   recordings = recordings.filter((r) => r.owner !== owner);
+  readSoFar.delete(owner);
   recordings.push({ tabId, tabs: [tabId], by, owner, name, description, start: tab.url, site, steps: [], lost: [] });
   await saveSession();
   publish();
@@ -442,6 +483,7 @@ export async function stopRecording(owner: string, name?: string, description?: 
   const rec = recordings.find((r) => r.owner === owner);
   if (rec?.steps.length && keep) roomFor(name ?? rec.name);
   recordings = recordings.filter((r) => r !== rec);
+  readSoFar.delete(owner);
   await saveSession();
   publish();
   if (!rec?.steps.length || !keep) return null;
@@ -486,14 +528,21 @@ export async function saveLast(
   const site = originOf(done[0]?.step.tool === "browser_navigate" ? String(done[0].step.args.url) : start) ?? originOf(url);
   if (!site) throw new HelmError("UNSUPPORTED", "Flows are saved for http(s) sites.");
   roomFor(name);
-  const steps: FlowStep[] = done.map((d) => d.step);
+  const known: Record<string, string> = {};
+  const steps: FlowStep[] = done.map((d) => {
+    const step = withRead(d.step, known);
+    if (d.value) known[d.value.name] = d.value.value;
+    return step;
+  });
   if (!steps.length)
     throw new HelmError(
       "INVALID_ARGS",
       "This tab has no steps to save yet.",
       "Do the steps first, or record them with browser_flow record.",
     );
-  for (const h of [...hands].sort((a, b) => b.after - a.after)) steps.splice(Math.min(h.after, steps.length), 0, { hand: h.say });
+  // from the last place to the first, and those at one place backwards, so that they end up in the order given
+  const end = steps.length;
+  for (const h of [...hands].reverse().sort((a, b) => b.after - a.after)) steps.splice(Math.min(h.after, end), 0, { hand: h.say });
   return save({ name, description, site, start: originOf(start) ? start : undefined, steps, by: "agent" });
 }
 
@@ -534,10 +583,15 @@ async function save(f: Pick<Flow, "name" | "site" | "steps" | "by"> & { start?: 
   return flow;
 }
 
+/** The values a run has to be given: what the steps use, without what an earlier step reads from the page. */
 function varsOf(steps: FlowStep[]): string[] {
   const out = new Set<string>();
-  for (const s of steps)
-    if ("tool" in s) for (const m of JSON.stringify(s.args).matchAll(/\{\{([\w.-]{1,40})\}\}/g)) out.add(m[1] as string);
+  const read = new Set<string>();
+  for (const s of steps) {
+    if (!("tool" in s)) continue;
+    for (const m of JSON.stringify(s.args).matchAll(/\{\{([\w.-]{1,40})\}\}/g)) if (!read.has(m[1] as string)) out.add(m[1] as string);
+    if (s.tool === "browser_read" && typeof s.args.as === "string") read.add(s.args.as);
+  }
   return [...out];
 }
 
@@ -601,7 +655,7 @@ export interface RunCtx {
   activityId: string;
   signal: AbortSignal;
   owner: string;
-  run(tool: string, args: Record<string, unknown>): Promise<{ text: string; summary?: string }>;
+  run(tool: string, args: Record<string, unknown>): Promise<{ text: string; summary?: string; value?: ReadValue }>;
   summary(s: string): void;
 }
 
@@ -633,11 +687,14 @@ interface RunState {
 export async function runFlow(
   name: string,
   c: RunCtx,
-  vars: Record<string, string> = {},
+  given: Record<string, string> = {},
   st: RunState = {},
-): Promise<{ text: string; done: boolean }> {
+): Promise<{ text: string; done: boolean; read: Record<string, string> }> {
   await flowsReady;
   const f = need(name);
+  // what the run was given, and what its steps read on the way
+  const vars = { ...given };
+  const read: Record<string, string> = {};
   const missing = new Set<string>(f.vars.filter((v) => vars[v] === undefined));
   if (missing.size)
     throw new HelmError(
@@ -683,6 +740,7 @@ export async function runFlow(
         hold(i + 1, tabs.length - 1);
         return {
           done: false,
+          read,
           text: report(
             `${i + 1}. Your part: ${step.hand}\nPaused at step ${i + 1} of ${f.steps.length} (run ${run}). Do this part${tabs.length > 1 ? ` on tab ${tabs.at(-1)}` : ""}, then call browser_flow {action:"resume", run:"${run}"}.`,
           ),
@@ -691,15 +749,22 @@ export async function runFlow(
       const at = step.tab ?? 0;
       try {
         const tabId = await tabFor(tabs, at, c.signal);
-        const args = fill(step.args, vars, new Set()) as Record<string, unknown>;
+        const lacks = new Set<string>();
+        const args = fill(step.args, vars, lacks) as Record<string, unknown>;
+        if (lacks.size)
+          throw new HelmError(
+            "INVALID_ARGS",
+            `There is no value for ${[...lacks].map((m) => `{{${m}}}`).join(", ")}: the step that reads it did not run.`,
+          );
         if (!(await ready(tabId, step.tool, args, step.optional ? OPTIONAL_WAIT_MS : STEP_WAIT_MS, c.signal)) && step.optional) {
           lines.push(`${i + 1}. - ${step.say}: not there, passed over`);
           continue;
         }
         replayed.delete(c.activityId);
-        await c.run(step.tool, { snapshot: false, ...args, ...(at ? { tabId } : {}) });
-        if (swap) await keepStep(f, i, swap, replayed.get(c.activityId), at);
-        lines.push(`${i + 1}. ✓ ${swap ? sayOf(f.steps[i] as FlowStep) : step.say}`);
+        const { value } = await c.run(step.tool, { snapshot: false, ...args, ...(at ? { tabId } : {}) });
+        if (value) vars[value.name] = read[value.name] = value.value;
+        if (swap) await keepStep(f, i, swap, replayed.get(c.activityId), at, vars);
+        lines.push(`${i + 1}. ✓ ${swap ? sayOf(f.steps[i] as FlowStep) : step.say}${value ? `: "${truncate(value.value, 200)}"` : ""}`);
       } catch (e) {
         if (c.signal.aborted) throw e;
         const shape = toErrorShape(e);
@@ -723,7 +788,7 @@ export async function runFlow(
     f.lastOk = true;
     void saveFlows();
     store.changed();
-    return { done: true, text: report(`Flow "${f.name}" done: ${f.steps.length} steps.`) };
+    return { done: true, read, text: report(`Flow "${f.name}" done: ${f.steps.length} steps.`) };
   } finally {
     replaying.delete(c.activityId);
     replayed.delete(c.activityId);
@@ -756,7 +821,8 @@ export async function runEach(name: string, c: RunCtx, rest: Rest): Promise<{ te
       },
     );
     if (!r.done) return { done: false, text: [...lines, r.text].join("\n") };
-    lines.push(`Run ${done + 1} of ${total} ✓ ${truncate(shownValues(vars), 60)}`.trimEnd());
+    const read = Object.entries(r.read).map(([k, v]) => `${k}: "${truncate(v, 60)}"`);
+    lines.push(`Run ${done + 1} of ${total} ✓ ${[truncate(shownValues(vars), 60), ...read].filter(Boolean).join(" · ")}`.trimEnd());
     sets = later;
   }
   return { done: true, text: `${lines.join("\n")}\nFlow "${f.name}" done ${total} times.` };
@@ -770,6 +836,7 @@ const shownValues = (vars: Record<string, string>) =>
     .map(([, v]) => v)
     .join(", ");
 
+const hasVars = (v: unknown) => /\{\{[\w.-]{1,40}\}\}/.test(JSON.stringify(v ?? ""));
 const labelOf = (a: Record<string, unknown>) => (typeof a.label === "string" ? a.label : undefined);
 
 /** Two addresses of one kind of page: a flow for an order runs on the order that is open. */
@@ -779,7 +846,7 @@ function samePage(a: string | undefined, b: string): boolean {
 
 /** Wait until the step's target is on the page and usable. Steps without one are always ready. */
 async function ready(tabId: number, tool: string, a: Record<string, unknown>, ms: number, signal: AbortSignal): Promise<boolean> {
-  if (!/^browser_(click|type|select|hover|focus|press|scroll)$/.test(tool)) return true;
+  if (!/^browser_(click|type|select|hover|focus|press|scroll|read)$/.test(tool)) return true;
   const { label, near, selector } = a as { label?: string; near?: string; selector?: string };
   if (!label && !selector) return true;
   return (await frameWith(tabId, { label, near, selector }, ms, signal, true)) !== null;
@@ -796,17 +863,30 @@ async function tabFor(tabs: number[], at: number, signal: AbortSignal): Promise<
   return id;
 }
 
-/** A corrected step worked: it goes into the flow the way a recording would have kept it, without what was typed into a password field. */
+/**
+ * A corrected step worked: it goes into the flow the way a recording would have kept it, without what was typed
+ * into a password field. Where it used a {{placeholder}}, or the value one had in this run, the placeholder is
+ * kept: the next run has other values.
+ */
 async function keepStep(
   f: Flow,
   i: number,
   given: { tool: string; args: Record<string, unknown> },
   seen: ActStep | null | undefined,
   tab: number,
+  vars: Record<string, string>,
 ): Promise<void> {
   const step = seen ?? (given.tool === "browser_type" ? null : toStep(given.tool, given.args, undefined));
   if (!step) return;
-  f.steps[i] = inTab(step, tab);
+  const old = f.steps[i] as ActStep;
+  const args = { ...step.args };
+  for (const k of Object.keys(args)) {
+    const was = old.tool === step.tool ? old.args[k] : undefined;
+    if (hasVars(given.args[k])) args[k] = given.args[k];
+    else if (hasVars(was) && JSON.stringify(fill(was, vars, new Set())) === JSON.stringify(given.args[k])) args[k] = was;
+  }
+  const say = JSON.stringify(args) === JSON.stringify(step.args) ? step.say : describeStep(step.tool, args, labelOf(args));
+  f.steps[i] = inTab({ ...step, args, say, ...(old.optional ? { optional: true } : {}) }, tab);
   f.vars = varsOf(f.steps);
   f.updated = Date.now();
   await saveFlows();
@@ -854,6 +934,23 @@ export async function resumeFlow(
   const replace = o.replace;
   if (replace && !TOOLS.has(replace.tool))
     throw new HelmError("INVALID_ARGS", "That step cannot be saved into a flow.", `Use one of ${FLOW_TOOLS.join(", ")}.`);
+  if (replace && !repeats(replace.tool, replace.args))
+    throw new HelmError(
+      "INVALID_ARGS",
+      "browser_read is a step only when it reads a value for later ones.",
+      'Give it a name with as:"...".',
+    );
+  if (replace) {
+    // typed as it is, {{name}} would end up in the page
+    const missing = new Set<string>();
+    fill(replace.args, p.vars, missing);
+    if (missing.size)
+      throw new HelmError(
+        "INVALID_ARGS",
+        `This run has no value for ${[...missing].map((m) => `{{${m}}}`).join(", ")}.`,
+        `It has ${Object.keys(p.vars).join(", ") || "none"}. Use one of those, or write the value itself.`,
+      );
+  }
   if (!replace && o.skip && p.failed) {
     if (o.skip === "always" && step && "tool" in step) {
       step.optional = true;

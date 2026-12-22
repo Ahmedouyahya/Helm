@@ -63,6 +63,8 @@ export interface TabMeta {
 interface Persisted {
   settings: Settings;
   grants: string[];
+  /** apart from `grants`, so that no version of Helm reads one as permanent */
+  hourGrants: [string, number][];
   paused: boolean;
   tourSeen: boolean;
 }
@@ -70,6 +72,8 @@ interface Persisted {
 class Store {
   settings: Settings = { ...DEFAULT_SETTINGS };
   grants = new Set<string>();
+  /** sites allowed for an hour, and when that ends */
+  hourGrants = new Map<string, number>();
   paused = false;
   takeover = false;
   tourSeen = false;
@@ -97,6 +101,8 @@ class Store {
   conn: ConnState = { status: "disconnected", port: DEFAULT_SETTINGS.port, everConnected: false, since: Date.now() };
   browser = "Chromium";
   panels = new Set<chrome.runtime.Port>();
+  /** when the user last did something in an open panel */
+  panelAt = 0;
   readonly ready: Promise<void>;
   private stateTimer: ReturnType<typeof setTimeout> | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -114,11 +120,12 @@ class Store {
 
   private async load(): Promise<void> {
     try {
-      const local = (await chrome.storage.local.get(["settings", "grants", "paused", "tourSeen"])) as Partial<Persisted>;
+      const local = (await chrome.storage.local.get(["settings", "grants", "hourGrants", "paused", "tourSeen"])) as Partial<Persisted>;
       this.localLoaded = true;
       this.settings = migrateSettings(local.settings);
       if (!local.settings) this.settings.sensitiveSites = [...DEFAULT_SENSITIVE_SITES];
       this.grants = new Set(local.grants ?? []);
+      this.hourGrants = new Map((local.hourGrants ?? []).filter(([, until]) => until > Date.now()));
       this.paused = Boolean(local.paused);
       this.tourSeen = Boolean(local.tourSeen);
       await sessionReady;
@@ -150,7 +157,8 @@ class Store {
       this.closedTabs = session.closedTabs ?? [];
       this.downloads = session.downloads ?? [];
       this.conn.everConnected = Boolean(session.everConnected);
-      if (__HELM_E2E__) this.settings.port = 0;
+      // a test build waits for the harness to set a port, and never looks for updates by itself
+      if (__HELM_E2E__ && !local.settings) Object.assign(this.settings, { port: 0, updates: "off" });
       this.conn.port = this.settings.port;
       this.browser = browserInfo().label;
     } catch (e) {
@@ -173,7 +181,13 @@ class Store {
 
   isSiteGranted(url: string | undefined): boolean {
     const site = siteOf(url);
-    return Boolean(site && this.grants.has(site));
+    return Boolean(site && (this.grants.has(site) || (this.hourGrants.get(site) ?? 0) > Date.now()));
+  }
+
+  /** Every site the user allowed as a whole, for good or for now. */
+  grantedSites(): string[] {
+    const now = Date.now();
+    return [...this.grants, ...[...this.hourGrants].filter(([, until]) => until > now).map(([o]) => o)];
   }
 
   isGranted(tabId: number, url: string | undefined): boolean {
@@ -193,6 +207,17 @@ class Store {
     try {
       const host = new URL(url).hostname;
       return this.settings.sensitiveSites.some((p) => hostMatches(host, p));
+    } catch {
+      return false;
+    }
+  }
+
+  /** May the agent only look here? */
+  isReadOnly(url: string | undefined): boolean {
+    if (!this.settings.readOnlySites.length || !url) return false;
+    try {
+      const host = new URL(url).hostname;
+      return this.settings.readOnlySites.some((p) => hostMatches(host, p));
     } catch {
       return false;
     }
@@ -229,7 +254,13 @@ class Store {
   async persist(): Promise<void> {
     if (this.localLoaded) {
       try {
-        const local = { settings: this.settings, grants: [...this.grants], paused: this.paused, tourSeen: this.tourSeen };
+        const local: Persisted = {
+          settings: this.settings,
+          grants: [...this.grants],
+          hourGrants: [...this.hourGrants],
+          paused: this.paused,
+          tourSeen: this.tourSeen,
+        };
         // this part is on disk and seldom changes, while the rest changes several times per action
         const text = JSON.stringify(local);
         if (text !== this.savedLocal) {
@@ -385,6 +416,7 @@ class Store {
       task: this.task,
       settings: this.settings,
       grants: [...this.grants],
+      hourGrants: [...this.hourGrants].map(([origin, until]) => ({ origin, until })),
       tourSeen: this.tourSeen,
       netCapture: [...this.tabs.entries()].filter(([, m]) => m.netCapture).map(([id]) => id),
       watches: this.watches,
@@ -397,11 +429,14 @@ class Store {
 
 /**
  * Stored settings merged over the defaults. Settings from before the fast/demo modes had an input
- * pace and a click-indicator switch: "natural" pace becomes demo mode, and both old keys go.
+ * pace and a click-indicator switch: "natural" pace becomes demo mode, and both old keys go. Until rev 1
+ * updates were off by default and saved like that along with every other setting, so that "off" says nothing
+ * about what the user wants: it becomes the new default once.
  */
 export function migrateSettings(stored: Partial<Settings> | undefined): Settings {
   const { automation, pointer: _pointer, ...rest } = (stored ?? {}) as Partial<Settings> & { automation?: string; pointer?: boolean };
-  return { ...DEFAULT_SETTINGS, ...(automation === "natural" ? { mode: "demo" as const } : {}), ...rest };
+  if (rest.rev === undefined && rest.updates === "off") delete rest.updates;
+  return { ...DEFAULT_SETTINGS, ...(automation === "natural" ? { mode: "demo" as const } : {}), ...rest, rev: DEFAULT_SETTINGS.rev };
 }
 
 /** The newest screenshots whose data URLs fit in `budget` characters (session storage is 10 MB in total). */

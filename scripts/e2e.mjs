@@ -243,14 +243,21 @@ async function launch(headful) {
   };
 }
 
-async function mcpClient(port, label = "e2e", firefox = FIREFOX) {
+/** The bridge's config folder: never the user's own. It holds the secret this test build was made with. */
+const configDir = mkdtempSync(join(tmpdir(), "helm-e2e-config-"));
+process.on("exit", () => rmSync(configDir, { recursive: true, force: true }));
+writeFileSync(join(configDir, "token"), JSON.parse(readFileSync(join(extDir, "pair.json"), "utf8")).token, { mode: 0o600 });
+
+async function mcpClient(port, label = "e2e") {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [bridgeEntry],
     env: {
       ...process.env,
       HELM_PORT: String(port),
-      HELM_FIREFOX: firefox ? "1" : "",
+      // paired: Firefox needs no HELM_FIREFOX
+      HELM_FIREFOX: "",
+      HELM_CONFIG_DIR: configDir,
       HELM_LOG_LEVEL: process.env.HELM_LOG_LEVEL ?? "warn",
     },
     stderr: "inherit",
@@ -1310,6 +1317,8 @@ async function main() {
             list = await states();
           }
           await sleep(200);
+          // Firefox says a download is cancelled a moment before it deletes what it had of it
+          for (let i = 0; i < 30 && kept() !== before; i++) await sleep(100);
           // first whether anything was saved, then whether Helm saw the file and stopped it
           const got = await evalSw("__helm.store.downloads.map((d) => d.name + ' from ' + d.from + ': ' + d.state).join(', ')");
           assert(kept() === before, `${args.label}: a file got past the rule (${got})`);
@@ -2302,6 +2311,114 @@ async function main() {
     const pw = await evalSw("JSON.stringify(__helm.store.activity.filter(a => a.tool === 'browser_type'))");
     assert(!pw.includes("hunter2"), "password leaked into activity log");
     return `${n} entries`;
+  });
+
+  await test("pairing: a program that only claims to be the extension is refused", async () => {
+    const health = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.json());
+    assert(health.pair?.needed === true, JSON.stringify(health));
+    const origin = await evalSw("location.origin");
+    const answer = (q) =>
+      new Promise((done) => {
+        const s = new WebSocket(`ws://127.0.0.1:${port}/ext${q}`, { origin });
+        s.on("open", () => {
+          s.close();
+          done("open");
+        });
+        s.on("error", (e) => done(e.message));
+      });
+    for (const q of ["", `?pair=${"0".repeat(64)}`]) assert(/403/.test(await answer(q)), `let in with "${q}"`);
+    assert(!(await call("browser_tabs")).isError, "the real extension lost its link");
+  });
+
+  await test("a flow reads a value from the page and types this run's value", async () => {
+    const o = await call("browser_tab_open", { url: `${base}/order.html` });
+    const tabId = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+    await call("browser_click", { tabId, label: "Place order" });
+    // it shows up a moment later: the read waits for it
+    const got = await call("browser_read", { tabId, selector: "#order", as: "order", match: "Order (\\S+)" });
+    const first = /R-\d+/.exec(got.text)?.[0];
+    assert(!got.isError && first, got.text);
+    await call("browser_type", { tabId, label: "Order number", text: first });
+    await call("browser_click", { tabId, label: "Track" });
+    const saved = await call("browser_flow", { action: "save", tabId, name: "order and track", last: 4 });
+    assert(!saved.isError && !saved.text.includes(first), saved.text);
+    await call("browser_navigate", { tabId, url: `${base}/order.html` });
+    const r = await call("browser_flow", { action: "run", tabId, name: "order and track" });
+    const second = /R-\d+/.exec(r.text)?.[0];
+    assert(!r.isError && second && second !== first, r.text);
+    const end = await call("browser_read", { tabId, selector: "#out" });
+    assert(end.text.includes(`Found ${second}`), end.text);
+    const none = await call("browser_read", { tabId, selector: "#order", as: "x", match: "(" });
+    assert(/INVALID_ARGS/.test(none.text), none.text);
+    return `${first}, then ${second}`;
+  });
+
+  await test("read-only sites: the agent looks and changes nothing", async () => {
+    const o = await call("browser_tab_open", { url: `${base}/order.html?ro` });
+    const tabId = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+    const set = (sites) =>
+      evalSw(`__helm.panelRequest(${JSON.stringify({ cmd: "settings", patch: { readOnlySites: sites } })}).then(() => true)`);
+    await set(["127.0.0.1"]);
+    try {
+      for (const [tool, args] of [
+        ["browser_click", { label: "Track" }],
+        ["browser_type", { label: "Order number", text: "x" }],
+        ["browser_eval", { code: "1" }],
+      ]) {
+        const r = await call(tool, { tabId, ...args });
+        assert(/DENIED/.test(r.text) && /read-only list/.test(r.text), `${tool}: ${r.text}`);
+      }
+      for (const [tool, args] of [
+        ["browser_snapshot", {}],
+        ["browser_read", {}],
+        ["browser_scroll", { dy: 100 }],
+        ["browser_navigate", { url: `${base}/form.html` }],
+      ]) {
+        const r = await call(tool, { tabId, ...args });
+        assert(!r.isError, `${tool}: ${r.text}`);
+      }
+    } finally {
+      await set([]);
+    }
+  });
+
+  await test("a site can be allowed for one hour, on the card in the page", async () => {
+    const id = await evalSw(
+      `chrome.tabs.create({ url: "http://localhost:${fx.address().port}/form.html", active: true }).then((t) => t.id)`,
+    );
+    await sleep(600);
+    const claim = call("browser_tab_claim", { tabId: id });
+    let card;
+    for (let i = 0; i < 60 && !card; i++) {
+      await sleep(50);
+      card = await evalSw("[...__helm.store.approvals.values()][0]?.id");
+    }
+    assert(card, "nobody was asked");
+    await evalSw(`__helm.panelRequest({ cmd: "decide", id: ${JSON.stringify(card)}, decision: "hour" }).then(() => true)`);
+    assert(/one hour/.test((await claim).text), (await claim).text);
+    assert(!(await call("browser_read", { tabId: id })).isError, "not readable");
+    const [grants, until] = JSON.parse(
+      await evalSw("JSON.stringify([[...__helm.store.grants], [...__helm.store.hourGrants.values()][0]])"),
+    );
+    assert(!grants.some((g) => g.includes("localhost")) && until > Date.now() + 3500_000, JSON.stringify([grants, until]));
+    await evalSw("(__helm.store.hourGrants.forEach((_, k, m) => m.set(k, Date.now() - 1)), true)");
+    const late = await call("browser_read", { tabId: id });
+    assert(/NEED_GRANT/.test(late.text), late.text);
+  });
+
+  await test("a client that asks hears what a long call is doing", async () => {
+    const heard = [];
+    const steps = [{ tool: "browser_tabs" }, { tool: "browser_wait_for", args: { selector: "#never", timeoutMs: 900 } }];
+    const o = await call("browser_tab_open", { url: `${base}/form.html` });
+    const tabId = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+    await mcp.client.callTool({ name: "browser_batch", arguments: { tabId, steps } }, undefined, {
+      onprogress: (p) => heard.push(p.message),
+    });
+    assert(
+      heard.some((m) => /Step 2\/2/.test(m)),
+      JSON.stringify(heard),
+    );
+    return heard.join(" · ");
   });
 
   // last: it reloads the extension

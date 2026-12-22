@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Shop · Fixture</title></head>
+<body><main>
+<h1>Shop</h1>
+<button id="buy" onclick="setTimeout(()=>{window.__n='R-'+Math.floor(100000+Math.random()*900000);document.getElementById('order').textContent='Order '+window.__n+' placed'},600)">Place order</button>
+<p id="order"></p>
+<label>Order number <input id="track"></label>
+<button id="go" onclick="document.getElementById('out').textContent=(document.getElementById('track').value===window.__n?'Found ':'Unknown ')+document.getElementById('track').value">Track</button>
+<p id="out"></p>
+</main></body></html>

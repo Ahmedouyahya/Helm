@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type CallFrame, type CancelFrame, HelmError, type PrimaryToPeer, type ResultFrame } from "@helm/shared";
+import { type CallFrame, type CancelFrame, HelmError, type PrimaryToPeer, type ProgressFrame, type ResultFrame } from "@helm/shared";
 
 /** Anything frames can be sent on (a ws.WebSocket in production). */
 export interface FrameSink {
@@ -45,6 +45,13 @@ export class PeerRelay {
     this.drop(frame.id, r);
     r.peer.send({ ...frame, id: r.peerId });
     return true;
+  }
+
+  /** Pass on what a relayed call is doing now. Returns false when it is not a relayed call. */
+  progress(frame: ProgressFrame): boolean {
+    const r = this.routes.get(frame.id);
+    r?.peer.send({ ...frame, id: r.peerId });
+    return r !== undefined;
   }
 
   cancel(peer: FrameSink, peerId: string, ext: FrameSink | null): void {

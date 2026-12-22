@@ -18,6 +18,8 @@ export interface CallFacts {
   moment: Moment;
   tabId: number;
   caps?: readonly Capability[];
+  /** the call can change something on the page or its site */
+  changes?: boolean;
   deep?: ToolDef["deep"];
   session?: string;
   agent: string;
@@ -42,6 +44,8 @@ export function factsAt(c: CallFacts, url: string | undefined): Facts {
     tabId: c.tabId,
     url,
     caps: c.caps ?? [],
+    changes: c.changes ?? false,
+    readOnlyHost: store.isReadOnly(url) ? hostOf(url) : undefined,
     deep: c.deep,
     granted: store.isGranted(c.tabId, url),
     session: c.session,

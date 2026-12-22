@@ -300,6 +300,7 @@ class Overlay {
       return b;
     };
     row.append(mk("primary", a.kind === "claim" ? "Allow once" : "Allow", "once"));
+    if (a.kind === "claim") row.append(mk("ghost", "This site for 1 hour", "hour"));
     if (a.kind === "claim" || a.kind === "deep") row.append(mk("ghost", "Always this site", "always"));
     row.append(mk("ghost deny", "Deny", "deny"));
     card.append(h, p, row);

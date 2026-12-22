@@ -33,6 +33,9 @@ export interface Facts {
   tabId: number;
   url: string | undefined;
   caps: readonly Capability[];
+  /** the call can change something on the page or its site, and the page's host when the user made it read-only */
+  changes: boolean;
+  readOnlyHost?: string;
   deep: ToolDef["deep"];
   /** may this tab be driven at all (owned, granted once, or a granted site) */
   granted: boolean;
@@ -63,6 +66,15 @@ export type Verdict =
 
 const ALLOW: Verdict = { kind: "allow" };
 
+export function readOnlyVerdict(host: string): Extract<Verdict, { kind: "deny" }> {
+  return {
+    kind: "deny",
+    code: "DENIED",
+    message: `${host} is on the user's read-only list: Helm changes nothing there.`,
+    hint: "Looking is fine: browser_snapshot, browser_read, browser_find, browser_extract, browser_screenshot, browser_scroll. Go to a link with browser_navigate and its address. Only the user can change the list, in the Helm panel under Settings.",
+  };
+}
+
 export function decide(f: Facts): Verdict {
   // the grant is checked before a call runs; after it ran, the question is only what may go back
   if (!f.granted && f.moment !== "after")
@@ -77,6 +89,9 @@ export function decide(f: Facts): Verdict {
   // two agent sessions must not fight over one tab (checked first: the user is never asked about a call that cannot run)
   if (f.moment === "before" && f.session && f.lease && f.lease.session !== f.session && f.now - f.lease.at < f.leaseMs)
     return { kind: "deny", code: "TAB_BUSY", message: `${f.lease.agent} (another session) is driving tab ${f.tabId}.` };
+
+  // the user said "look, don't touch"; also before they are asked about a call that cannot run
+  if (f.readOnlyHost && f.changes && f.moment === "before") return readOnlyVerdict(f.readOnlyHost);
 
   // a sensitive page is asked about before a call acts on it, and before what a call found there goes back
   if (f.sensitiveHost && !f.sensitiveOk) return { kind: "ask", approval: "sensitive", host: f.sensitiveHost };

@@ -1,6 +1,6 @@
 import { HelmError, toErrorShape } from "@helm/shared";
 import { type ApprovalDecision, DEMO_SPEEDS, type PanelMessage, TICK_MAX_MS, type UiMessage } from "../common/types.ts";
-import { handBack, setPaused, setTakeover, updateBadge } from "./control.ts";
+import { endHourGrants, handBack, setPaused, setTakeover, updateBadge } from "./control.ts";
 import { connect, reconnect, setHandlers } from "./core/bridge-link.ts";
 import { sessionReady } from "./core/carry.ts";
 import { forgetTabDocs } from "./core/documents.ts";
@@ -61,6 +61,7 @@ chrome.alarms.onAlarm.addListener((a) => {
   if (a.name !== "helm-keepalive") return;
   void connect();
   void updateTick().catch(() => {});
+  void store.ready.then(() => endHourGrants());
   void store.ready.then(() => tidyTabs()).catch((e) => console.warn("[helm] could not tidy tabs", e));
 });
 
@@ -81,7 +82,7 @@ store.onChange(followProgress);
 
 // ───────── content-script UI (overlay pill & claim card) ─────────
 
-const DECISIONS: readonly ApprovalDecision[] = ["once", "always", "deny"];
+const DECISIONS: readonly ApprovalDecision[] = ["once", "hour", "always", "deny"];
 
 chrome.runtime.onMessage.addListener((msg: UiMessage, sender, reply) => {
   if (!msg || (msg as { helmUi?: number }).helmUi !== 1) return;
@@ -172,6 +173,7 @@ chrome.webNavigation.onCommitted.addListener((d) => {
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "panel" || port.sender?.id !== chrome.runtime.id) return;
   store.panels.add(port);
+  store.panelAt = Date.now();
   void (async () => {
     await store.ready;
     port.postMessage({ type: "init", state: await store.buildState(), activity: store.activity });
@@ -193,7 +195,16 @@ chrome.runtime.onConnect.addListener((port) => {
 // ───────── test hook ─────────
 // Only E2E builds (HELM_E2E=1, dist-e2e) expose internals to the harness; production builds drop this block.
 if (__HELM_E2E__)
-  (globalThis as unknown as { __helm: unknown }).__helm = { store, setPaused, setTakeover, decide, reconnect, panelRequest, tidyTabs };
+  (globalThis as unknown as { __helm: unknown }).__helm = {
+    store,
+    setPaused,
+    setTakeover,
+    decide,
+    reconnect,
+    panelRequest,
+    tidyTabs,
+    updateTick,
+  };
 
 // ───────── boot ─────────
 

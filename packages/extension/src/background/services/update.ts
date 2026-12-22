@@ -1,6 +1,6 @@
 import { compareVersions, HelmError, REPO, VERSION } from "@helm/shared";
-import type { UpdateInfo } from "../../common/types.ts";
-import { askBridge } from "../core/bridge-link.ts";
+import { CHAT_KEY, type UpdateInfo } from "../../common/types.ts";
+import { askBridge, isConnected } from "../core/bridge-link.ts";
 import { carryOver } from "../core/carry.ts";
 import { store } from "../core/store.ts";
 
@@ -11,13 +11,21 @@ import { store } from "../core/store.ts";
  */
 
 const CHECK_TIMEOUT_MS = 8000;
-const CHECK_EVERY_MS = 24 * 3600_000;
+const CHECK_EVERY_MS = 6 * 3600_000;
+/** There is something new and it was no moment to install it: ask again this soon. */
+const AGAIN_MS = 15 * 60_000;
 const CHECKED_KEY = "updateCheckedAt";
+/** the build an automatic reload was made for: one that does not load is not tried over and over */
+const LOADED_KEY = "updateLoaded";
 /** The bridge says at once that it started; an older one does not know the request. */
 const ANSWER_MS = 8000;
 const INSTALL_MS = 15 * 60_000;
 /** Nothing done for this long: a reload disturbs nobody. */
 const IDLE_MS = 60_000;
+/** The same for an open panel, which a reload closes. */
+const PANEL_IDLE_MS = 10 * 60_000;
+/** An assistant chat used within this time is not thrown away by a reload. */
+const CHAT_MS = 8 * 3600_000;
 
 async function getJson(url: string): Promise<{ status: number; body: unknown }> {
   const r = await fetch(url, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS), cache: "no-store", credentials: "omit" });
@@ -26,8 +34,8 @@ async function getJson(url: string): Promise<{ status: number; body: unknown }> 
 
 /**
  * Is a newer Helm published? The latest release of the project, or, before the first release, the
- * version on the main branch. Asked when the user or the agent wants to know, and once a day if the
- * user turned that on. Nothing about this browser is sent.
+ * version on the main branch. Asked when the user or the agent wants to know, and every few hours unless
+ * the user turned that off. Nothing about this browser is sent.
  */
 export async function checkUpdate(): Promise<UpdateInfo> {
   const info = await ask();
@@ -62,7 +70,7 @@ export function updateText(u: UpdateInfo): string {
   else
     lines.push(
       `Helm ${u.latest} is available (this is ${u.current}). ${u.url}`,
-      'In a cloned copy, browser_update {action:"install"} does it all: it pulls, installs, rebuilds and reloads the extension (the same as `npm run update` in the Helm folder). If something fails, the old version stays.',
+      'In a cloned copy, browser_update {action:"install"} does it all: it pulls, installs, rebuilds and reloads the extension (the same as `npm run update` in the Helm folder). With automatic updates on, Helm does this by itself when it is idle. If something fails, the old version stays.',
       "For a release download: get the new extension zip and bridge file from the link, replace the old ones, and reload the extension.",
     );
   if (u.ready) lines.push('A newer build is already in the extension\'s folder: browser_update {action:"reload"} loads it.');
@@ -74,12 +82,16 @@ function setUpdate(patch: Partial<typeof store.update>): void {
   store.changed();
 }
 
+/** The build in the extension's folder, when it is not the one that runs. */
+let waiting = "";
+
 /** Is the build in the extension's folder another one than the build that runs? */
 async function newBuild(): Promise<boolean> {
   try {
     const r = await fetch(chrome.runtime.getURL("build.json"), { cache: "no-store" });
     const { build } = (await r.json()) as { build?: string };
     const ready = typeof build === "string" && build !== __HELM_BUILD__;
+    waiting = ready ? build : "";
     if (ready !== Boolean(store.update.ready)) setUpdate({ ready });
     return ready;
   } catch {
@@ -122,33 +134,60 @@ export function reloadSoon(): void {
 }
 
 /** Nobody is using Helm right now, and a reload would lose nothing. */
-function idle(now: number): boolean {
+async function undisturbed(now: number): Promise<boolean> {
   const last = store.activity[store.activity.length - 1];
-  return (
-    !store.running.size &&
-    !store.approvals.size &&
-    !store.takeover &&
-    !store.flowRecording &&
-    !store.flowPaused.length &&
-    // a reload would close the panel under the user's hand: there it is a button instead
-    !store.panels.size &&
-    now - (last ? last.started + (last.duration ?? 0) : 0) > IDLE_MS
-  );
+  if (
+    store.running.size ||
+    store.approvals.size ||
+    store.takeover ||
+    store.flowRecording ||
+    store.flowPaused.length ||
+    now - (last ? last.started + (last.duration ?? 0) : 0) <= IDLE_MS ||
+    // a reload closes the panel: not under the user's hand, but one left open must not hold updates back for days
+    (store.panels.size > 0 && now - store.panelAt <= PANEL_IDLE_MS)
+  )
+    return false;
+  // the chat is kept in memory only, so a reload ends it
+  const chat = (await chrome.storage.session.get(CHAT_KEY))[CHAT_KEY] as { items?: unknown[]; at?: number } | undefined;
+  return !chat?.items?.length || now - (chat.at ?? 0) > CHAT_MS;
 }
 
-/** Called every half minute: load a finished build, and look for a published version once a day if the user wants that. */
+/** The published version that could not be installed: tried again at the next look, not every half minute. */
+let gaveUp = "";
+
+async function load(): Promise<void> {
+  if ((await chrome.storage.local.get(LOADED_KEY))[LOADED_KEY] === waiting) return;
+  await chrome.storage.local.set({ [LOADED_KEY]: waiting });
+  reloadSoon();
+}
+
+/**
+ * Called every half minute. Looks for a published version every few hours, and, when updates are automatic, installs
+ * and loads it as soon as nobody is using Helm. The user has nothing to do.
+ */
 export async function updateTick(now = Date.now()): Promise<void> {
   await store.ready;
   const how = store.settings.updates;
-  if ((await newBuild()) && how === "auto" && idle(now)) return reloadSoon();
-  if (how === "off" || installing) return;
+  const ready = await newBuild();
+  if (ready && how === "auto" && (await undisturbed(now))) return load();
+  if (how === "off" || installing || ready) return;
   const at = Number((await chrome.storage.local.get(CHECKED_KEY))[CHECKED_KEY]) || 0;
-  if (now - at < CHECK_EVERY_MS) return;
-  // an install swaps the extension's files, which the running worker still loads into pages: not in the
-  // middle of a task. With the panel open it is offered there instead.
-  const quiet = idle(now);
-  if (how === "auto" && !quiet && !store.panels.size) return;
+  const due = now - at >= CHECK_EVERY_MS;
+  if (due) {
+    await chrome.storage.local.set({ [CHECKED_KEY]: now });
+    gaveUp = "";
+    await checkUpdate();
+  }
+  const { latest } = store.update;
+  if (how !== "auto" || !latest || latest === gaveUp) return;
+  // an install swaps the extension's files, which the running worker still loads into pages: not in the middle of a
+  // task, and it needs the bridge
+  if (!isConnected() || !(await undisturbed(now))) {
+    if (due) await chrome.storage.local.set({ [CHECKED_KEY]: now - CHECK_EVERY_MS + AGAIN_MS });
+    return;
+  }
+  gaveUp = latest;
   await chrome.storage.local.set({ [CHECKED_KEY]: now });
-  const info = await checkUpdate();
-  if (info.newer && how === "auto" && quiet) await installUpdate().catch(() => {});
+  const done = await installUpdate().catch(() => null);
+  if (done?.ready && (await undisturbed(Date.now()))) await load();
 }

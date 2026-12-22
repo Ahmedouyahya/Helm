@@ -1,4 +1,4 @@
-import type { SessionInfo, ToolArgs, ToolFile, ToolImage, ToolName } from "@helm/shared";
+import type { SessionInfo, ToolArgs, ToolDef, ToolFile, ToolImage, ToolName } from "@helm/shared";
 import type { Capability } from "../policy/rules.ts";
 
 /** What a running handler gets from the executor. */
@@ -29,6 +29,8 @@ export interface HandlerResult {
   files?: ToolFile[];
   /** past-tense human summary for the activity feed; overrides the spec's describe().done */
   summary?: string;
+  /** what browser_read {as} read, for the steps of a flow that come after it */
+  value?: { name: string; value: string };
   /** args as the activity log should show them, when only the result knows (e.g. a password field) */
   safeArgs?: unknown;
 }
@@ -68,6 +70,12 @@ export interface Spec<A> {
    * decide from this, so a new tool is covered by declaring it, never by being added to a list.
    */
   caps?: readonly Capability[] | ((args: A) => readonly Capability[]);
+  /**
+   * Can the call change something on the page or its site? Not said: yes, unless the catalogue calls the tool
+   * readOnly. A tool that only moves around, or works on Helm's or the browser's own things, says false; one that
+   * runs other calls does too, because each of those is judged by itself. Read-only sites refuse the rest.
+   */
+  changes?: boolean | ((args: A) => boolean);
   /** args as the activity log should show them (drop file contents, clipboard text…) */
   redact?(args: A): unknown;
   run(args: A, ctx: Ctx): Promise<HandlerResult>;
@@ -81,6 +89,10 @@ export type Registry = { [N in ToolName]: Spec<ToolArgs<N>> };
 
 export function capsOf<A>(spec: Spec<A>, args: A): readonly Capability[] {
   return typeof spec.caps === "function" ? spec.caps(args) : (spec.caps ?? []);
+}
+
+export function changesOf<A>(spec: Spec<A>, def: Pick<ToolDef, "readOnly">, args: A): boolean {
+  return (typeof spec.changes === "function" ? spec.changes(args) : spec.changes) ?? !def.readOnly;
 }
 
 export function phraseFor<A>(spec: Spec<A>, args: A): Phrase {

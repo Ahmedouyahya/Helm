@@ -25,7 +25,7 @@ Firefox removes a temporary add-on when it closes. Load it again the same way: y
 
   ```bash
   npm run build
-  npx web-ext sign --channel unlisted --source-dir packages/extension/dist-firefox --api-key <key> --api-secret <secret>
+  npx web-ext sign --channel unlisted --source-dir packages/extension/dist-firefox --ignore-files pair.json --api-key <key> --api-secret <secret>
   ```
 
   Open the `.xpi` it saves with Firefox. The add-on id belongs to the account that signs it first, so if you sign your own copy, change `FIREFOX_ADDON_ID` in `packages/shared/src/constants.ts` before building. This sends the built extension to Mozilla.
@@ -55,7 +55,7 @@ Also: approval notifications have no buttons (a click brings the tab forward, wh
 
 ## Why the bridge has to be told
 
-In Chromium the extension has a fixed id, and the bridge accepts only that one. Firefox gives each install a random address (`moz-extension://<uuid>`), so there is nothing to pin in advance. The bridge therefore refuses Firefox unless you ask for it with `HELM_FIREFOX=1` (or `--firefox`), and then accepts any Firefox extension. Web pages are still refused. If you have other Firefox extensions you do not trust, accept only yours:
+In Chromium the extension has a fixed id, and the bridge accepts only that one. Firefox gives each install a random address (`moz-extension://<uuid>`), so there is nothing to pin in advance. A build made on this computer proves itself instead with a secret only your account can read, and needs nothing else. For a copy without it (signed, or downloaded) the bridge refuses Firefox unless you ask for it with `HELM_FIREFOX=1` (or `--firefox`), and then accepts any Firefox extension. Web pages are still refused. If you have other Firefox extensions you do not trust, accept only yours:
 
 1. Copy the id from the Helm panel, **Settings → About**.
 2. In your agent's MCP entry, replace `HELM_FIREFOX=1` with `HELM_EXTENSION_ID=<that id>`.
@@ -68,4 +68,4 @@ A `HELM_TOKEN` works too. Both are explained in [SECURITY.md](../SECURITY.md).
 - **Quickstart says a bridge that does not accept Firefox is running**: a program that started Helm earlier still holds the port. Restart that program, or stop it.
 - **"This Helm bridge is not set up for Firefox"**: run `npm run setup -- --firefox` and restart your agent. If several agents run at once they share one bridge, the first one started, so restart all of them.
 - **Errors in the extension**: `about:debugging#/runtime/this-firefox` → Helm → **Inspect**.
-- **After an update**: `npm run update`, then **Reload** on the same page.
+- **After an update**: nothing to do. Helm loads the new build by itself when it is idle.

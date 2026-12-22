@@ -8,7 +8,7 @@
 - 50 tools generated from one schema source; tool reference generated from the same source.
 - OpenCode V2 setup with comment-preserving JSONC edits, backup, 180 s timeout, idempotent add/remove; Claude Code setup through its CLI; a printed entry for other MCP clients.
 - Fast and demo modes; change-only action results; per-site memory (page graph, routes, notes) with a Map view.
-- Narrated demo mode with a pace control; secrets typed by name and scrubbed from results; page watches for long-running monitoring; a screen view setting; update check and `npm run update`.
+- Narrated demo mode with a pace control; secrets typed by name and scrubbed from results; page watches for long-running monitoring; a screen view setting; automatic updates of extension and bridge; automatic pairing; read-only sites and one-hour grants; flows that read values from the page.
 
 **Browser control**
 
@@ -37,7 +37,7 @@
 
 **Verification**
 
-- 592 unit tests (line coverage enforced as a floor in CI), 81 real-browser E2E checks in Chromium and 82 in Firefox, full `npm run verify`, GitHub Actions CI.
+- 640 unit tests (line coverage enforced as a floor in CI), 86 real-browser E2E checks in Chromium and 87 in Firefox, full `npm run verify`, GitHub Actions CI.
 - Measured on this machine: snapshot median ~4 ms, Stop ~3 ms, reconnect ~106 ms after a bridge restart.
 
 ## Next (v0.2 candidates)
@@ -50,10 +50,7 @@ These are deliberately *not* in v0.1. `browser_cdp` can already reach most of th
 4. **Print preview and print-to-PDF** - a `browser_print` tool that opens the print preview / emits PDF with page ranges and background options, plus a panel preview.
 5. **Download shelf in the panel** - list in-progress/completed downloads, progress, pause/resume/cancel, reveal in folder, clear. Today the browser's own shelf is the only UI.
 6. **Scheduled flows** - run a saved flow at a time or interval while the browser is open, with a visible schedule and a cancel. Flows exist now; the open work is durable schedules and explicit consent per schedule. Not a background daemon.
-11. **Flow variables from the page** - let a step read a value (an order number) into a variable the next steps type, so more flows can run start to end without a hand-off.
 12. **More languages** - each is one JSON file; `npm run i18n -- --add <code>`.
-7. **Automatic pairing** - the Settings field for `HELM_TOKEN` exists; the open work is having setup generate the token, write it into the agent configs, and pair the panel in one step, so it can be on by default.
-8. **Per-site policy presets** - e.g. "read-only" origins where writes/clicks are blocked, and a one-click "grant for 1 hour" in addition to once/always.
 9. **Signed Firefox add-on** - an unlisted build signed by Mozilla on each release, so Firefox keeps it installed; perhaps WebDriver BiDi for what deep mode does in Chromium.
 10. **Packaging** - a signed CRX/zip for personal installs, versioned release notes, and a permission-justification doc. Not a Web Store submission while `debugger` and `<all_urls>` are required.
 
@@ -65,7 +62,7 @@ These are deliberately *not* in v0.1. `browser_cdp` can already reach most of th
 - **Automation detection.** Synthetic events can be detected; deep mode uses trusted CDP input but is still detectable. Canvas-only apps need coordinates or CDP.
 - **Prompt injection is not solved.** Helm makes actions visible and stoppable, marks page content untrusted, and limits cookies/storage, but a clever page can still steer an agent that follows it. Deep mode, `browser_eval`, uploads, and cookies are privileged.
 - **Debugger banner.** Deep mode shows a browser banner and conflicts with open DevTools; closing the banner detaches.
-- **The built-in assistant is small on purpose.** It has 21 tools, keeps the chat for the browser session only, and passes pictures only to Claude. For long or technical work a coding agent is the better driver.
+- **The built-in assistant is small on purpose.** It has 22 tools, keeps the chat for the browser session only, and passes pictures only to Claude. For long or technical work a coding agent is the better driver.
 - **Tier 3 UI surfaces.** No screencast, trace viewer, virtual authenticator UI, print preview, panel download shelf, or scheduler yet.
 - **Not store-hardened.** Broad permissions, unpacked install, personal-use threat model. Review `SECURITY.md` before using it on sensitive accounts.
 

@@ -200,6 +200,7 @@ export const captureTools = {
   browser_pdf: {
     describe: say("Saving a PDF", "Saved a PDF"),
     scope: "tab",
+    changes: false,
     caps: ["picture"],
     async run(a, ctx) {
       const r = await withMasks(ctx.tabId, () =>
