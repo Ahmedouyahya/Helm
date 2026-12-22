@@ -1,4 +1,4 @@
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 8777;
 export const HOST = "127.0.0.1";

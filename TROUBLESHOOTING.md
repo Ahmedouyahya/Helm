@@ -202,7 +202,7 @@ It stops when the folder has local changes or the branch has no upstream. Commit
 
 ### Panel is blank, stale, or shows an old version
 
-Reload the extension, close and reopen the side panel. Check the service worker console under `brave://extensions`. If the panel shows "v0.1.0" but you rebuilt, the browser is still running the old service worker.
+Reload the extension, close and reopen the side panel. Check the service worker console under `brave://extensions`. If the panel shows "v0.2.0" but you rebuilt, the browser is still running the old service worker.
 
 ### An agent tab closed by itself
 
