@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- **Security:** a token typed into Settings is proved to the bridge like the build's own secret, and no longer sent. If you use `HELM_TOKEN`, restart your agent once after this update.
+- On a read-only site the agent can no longer grant it browser permissions or change how its dialogs are answered.
+
 ## 0.2.0: speed, modes and site memory
 
 ### Added

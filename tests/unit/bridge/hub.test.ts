@@ -36,11 +36,17 @@ async function makeHub(port?: number, extra: Partial<ConstructorParameters<typeo
 /** A fake extension: answers every call with a canned result. */
 function fakeExtension(
   port: number,
-  opts: { origin?: string; token?: string; pair?: string; reply?: (f: { id: string; tool: string; args: unknown }) => unknown } = {},
+  opts: {
+    origin?: string;
+    token?: string;
+    pair?: string;
+    auth?: string;
+    reply?: (f: { id: string; tool: string; args: unknown }) => unknown;
+  } = {},
 ): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(
-      `ws://127.0.0.1:${port}/ext?${new URLSearchParams({ ...(opts.token ? { token: opts.token } : {}), ...(opts.pair ? { pair: opts.pair } : {}) })}`,
+      `ws://127.0.0.1:${port}/ext?${new URLSearchParams({ ...(opts.token ? { token: opts.token } : {}), ...(opts.pair ? { pair: opts.pair } : {}), ...(opts.auth ? { auth: opts.auth } : {}) })}`,
       { origin: opts.origin ?? ORIGIN },
     );
     sockets.push(ws);
@@ -502,7 +508,8 @@ describe("an extension that is paired", () => {
     await expect(fakeExtension(port)).rejects.toThrow("403");
     await expect(fakeExtension(port, { pair: pairProof("wrong", pair.nonce) })).rejects.toThrow("403");
     // a downloaded copy, with the secret in its settings
-    await fakeExtension(port, { token });
+    await fakeExtension(port, { auth: pairProof(token, pair.nonce) });
+    await expect(fakeExtension(port, { token })).rejects.toThrow("403");
   });
 
   it("in Firefox needs no HELM_FIREFOX", async () => {
@@ -515,9 +522,12 @@ describe("an extension that is paired", () => {
 
   it("still has to give HELM_TOKEN when the user set one", async () => {
     const { port, token, health } = await pairedHub({ token: "mine" });
-    const proof = pairProof(token, (await health()).pair.nonce);
+    const { nonce } = (await health()).pair;
+    const proof = pairProof(token, nonce);
     await expect(fakeExtension(port, { pair: proof })).rejects.toThrow("403");
-    await fakeExtension(port, { pair: proof, token: "mine" });
+    await fakeExtension(port, { pair: proof, auth: pairProof("mine", nonce) });
+    // as extensions before 0.2.1 give it
+    await fakeExtension(port, { token: "mine" });
   });
 });
 

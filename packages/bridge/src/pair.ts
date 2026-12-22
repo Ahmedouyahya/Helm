@@ -26,6 +26,9 @@ export function pairProof(token: string, nonce: string): string {
   return createHmac("sha256", token).update(`helm-ext|${nonce}`).digest("hex");
 }
 
+/** Is this the answer to `nonce` of somebody who knows the secret? */
+export const proves = (proof: string | null, secret: string, nonce: string) => same(proof ?? "", pairProof(secret, nonce));
+
 export class Pairing {
   private warned = false;
 
@@ -49,11 +52,10 @@ export class Pairing {
     return existsSync(join(this.dir, "paired")) && this.token() !== undefined;
   }
 
-  /** Does this answer to `nonce`, or the token itself typed into Settings, come from this user's extension? */
-  accepts(proof: string | null, nonce: string, typed: string | null): boolean {
+  /** Does one of these answers to `nonce` come from this user's extension? */
+  accepts(proofs: (string | null)[], nonce: string): boolean {
     const token = this.token();
-    if (!token) return false;
-    return same(proof ?? "", pairProof(token, nonce)) || same(typed ?? "", token);
+    return token !== undefined && proofs.some((p) => proves(p, token, nonce));
   }
 
   /** Remember that pairing works here. */

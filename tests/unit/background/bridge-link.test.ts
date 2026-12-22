@@ -88,6 +88,13 @@ describe("the link to the bridge", () => {
     const url = new URL((await connectTo({ pair: { nonce, needed: true } }))?.url ?? "");
     expect(url.searchParams.get("pair")).toBe(pairProof(secret, nonce));
     expect(url.href).not.toContain(secret);
+    // what the user typed is proved in the same way, also to a program that says it wants the token
+    store.settings.token = "typed by hand";
+    const typed = new URL((await connectTo({ token: true, pair: { nonce, needed: false } }))?.url ?? "");
+    expect(typed.searchParams.get("auth")).toBe(pairProof("typed by hand", nonce));
+    expect((await connectTo({ token: true }))?.url).toMatch(/\/ext$/);
+    expect(typed.href).not.toContain("typed");
+    store.settings.token = "";
     // a bridge from before pairing is asked for nothing
     expect((await connectTo({}))?.url).not.toContain("pair");
   });

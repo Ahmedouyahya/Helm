@@ -24,7 +24,7 @@ import {
 } from "@helm/shared";
 import { WebSocket } from "ws";
 import { log } from "../log.ts";
-import type { Pairing } from "../pair.ts";
+import { type Pairing, proves } from "../pair.ts";
 import { runUpdate, updating } from "../update.ts";
 import { SocketLink } from "./link.ts";
 import { PendingCalls } from "./pending.ts";
@@ -332,7 +332,8 @@ export class Hub extends EventEmitter implements ToolCaller {
         extension: this.connected,
         browser: this.connected ? this.extension?.browser.name : undefined,
         firefox: acceptsFirefox(this.opts.allowedIds, this.opts.firefox),
-        ...(pairing ? { pair: { nonce: this.pairNonce, needed: !this.opts.token && this.opts.pairing?.needed } } : {}),
+        // always there: the extension proves what it knows, and never sends a secret to whatever holds this port
+        pair: { nonce: this.pairNonce, needed: !this.opts.token && this.opts.pairing?.needed === true },
         ...(this.opts.token ? { token: true } : {}),
       }),
     );
@@ -344,8 +345,9 @@ export class Hub extends EventEmitter implements ToolCaller {
     const url = new URL(req.url ?? "/", "http://localhost");
     const origin = req.headers.origin;
     if (url.pathname === "/ext") {
-      const typed = url.searchParams.get("token");
-      const paired = this.opts.pairing?.accepts(url.searchParams.get("pair"), this.pairNonce, typed) ?? false;
+      // pair: from the build's secret; auth: from what the user typed into Settings, this secret or HELM_TOKEN
+      const [pair, auth] = [url.searchParams.get("pair"), url.searchParams.get("auth")];
+      const paired = this.opts.pairing?.accepts([pair, auth], this.pairNonce) ?? false;
       if (!isAllowedExtensionOrigin(origin, this.opts.allowedIds, this.opts.firefox || paired))
         return refuse(
           socket,
@@ -353,7 +355,9 @@ export class Hub extends EventEmitter implements ToolCaller {
           `origin ${origin ?? "(none)"} is not ${this.opts.allowedIds.map(extensionOrigin).join(", ")}${origin?.startsWith("moz-extension:") ? " (start the bridge with HELM_FIREFOX=1 to accept Firefox)" : ""}`,
         );
       if (this.opts.token) {
-        if (!safeEqual(typed ?? "", this.opts.token)) return refuse(socket, 403, "bad HELM_TOKEN");
+        // `token` is what an extension older than 0.2.1 sends
+        const known = proves(auth, this.opts.token, this.pairNonce) || safeEqual(url.searchParams.get("token") ?? "", this.opts.token);
+        if (!known) return refuse(socket, 403, "bad HELM_TOKEN");
       } else if (!paired && this.opts.pairing?.needed) return refuse(socket, 403, "the extension is not paired with this bridge");
       return (ws) => this.onExtension(ws, paired);
     }

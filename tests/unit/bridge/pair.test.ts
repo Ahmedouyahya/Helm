@@ -33,15 +33,17 @@ describe("pairing", () => {
     expect(userToken(join(dir, "token", "helm"))).toBeNull();
   });
 
-  it("accepts the answer to its own nonce, or the secret typed into Settings", () => {
+  it("accepts an answer to its own nonce, and nothing else", () => {
     const dir = mkdtempSync(join(tmpdir(), "helm-pair-"));
     const p = new Pairing(dir);
-    expect(p.accepts(pairProof("", nonce), nonce, "")).toBe(false);
+    expect(p.accepts([pairProof("", nonce)], nonce)).toBe(false);
     const token = userToken(dir) as string;
-    expect(p.accepts(pairProof(token, nonce), nonce, null)).toBe(true);
-    expect(p.accepts(null, nonce, token)).toBe(true);
-    expect(p.accepts(pairProof(token, "b".repeat(64)), nonce, null)).toBe(false);
-    expect(p.accepts(null, nonce, null)).toBe(false);
+    expect(p.accepts([pairProof(token, nonce), null], nonce)).toBe(true);
+    expect(p.accepts([null, pairProof(token, nonce)], nonce)).toBe(true);
+    expect(p.accepts([pairProof(token, "b".repeat(64))], nonce)).toBe(false);
+    // the secret itself is no proof: nobody should be sending it
+    expect(p.accepts([token], nonce)).toBe(false);
+    expect(p.accepts([null, null], nonce)).toBe(false);
     expect(p.needed).toBe(false);
     p.settle();
     expect(p.needed).toBe(true);

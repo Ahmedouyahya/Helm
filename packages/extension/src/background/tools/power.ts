@@ -181,7 +181,8 @@ export const powerTools = {
         ? say("Resetting emulation", "Reset emulation")
         : say(`Emulating ${a.device ?? "device settings"}`, `Emulated ${a.device ?? "device settings"}`),
     scope: "tab",
-    changes: false,
+    // a permission is granted to the site itself
+    changes: (a) => Boolean(a.permissions?.length),
     async run(a, ctx) {
       const t = ctx.tabId;
       const done: string[] = [];
@@ -259,7 +260,8 @@ export const powerTools = {
     describe: (a) =>
       a.policy || a.action === "set" ? say("Setting the dialog policy", "Set the dialog policy") : say("Listing dialogs", "Listed dialogs"),
     scope: "tab",
-    changes: false,
+    // an accepted "Really delete?" is an answer to the site
+    changes: (a) => Boolean(a.policy) || a.action === "set",
     async run(a, ctx) {
       const m = store.meta(ctx.tabId);
       if (a.policy || a.action === "set") {

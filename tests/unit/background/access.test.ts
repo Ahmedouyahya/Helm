@@ -41,6 +41,8 @@ describe("read-only sites", () => {
       ["browser_type", { label: "Name", text: "x" }],
       ["browser_press", { key: "Enter" }],
       ["browser_eval", { code: "1" }],
+      ["browser_emulate", { permissions: ["geolocation"] }],
+      ["browser_dialogs", { policy: "accept" }],
       ["browser_wait_for", { fn: "() => true" }],
       ["browser_storage", { area: "local", action: "clear" }],
     ] as const)

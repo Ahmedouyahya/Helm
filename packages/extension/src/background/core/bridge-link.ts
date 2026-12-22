@@ -49,6 +49,8 @@ const NO_FIREFOX_MSG =
 
 const NOT_PAIRED_MSG =
   "This copy of Helm is not paired with the bridge. Load it from the Helm folder on this computer, or paste the text of ~/.config/helm/token into Settings, Bridge token.";
+const OLD_BRIDGE_MSG =
+  "The bridge is older than this extension and wants the token as it is, which Helm no longer sends. Restart your agent to start the new bridge.";
 const TOKEN_MSG = "The bridge asks for a token. Set the value of its HELM_TOKEN in Settings, Bridge token.";
 
 let ws: WebSocket | null = null;
@@ -118,7 +120,7 @@ interface Health {
   busy: boolean;
   /** this browser may connect at all */
   welcome: boolean;
-  /** set when the bridge shares a secret with the build: what to prove it for, and whether it insists */
+  /** what to prove a secret for, and whether the bridge insists on the build's; a bridge before 0.2 has none */
   pair?: { nonce: string; needed: boolean };
   /** the bridge was started with HELM_TOKEN */
   token: boolean;
@@ -151,19 +153,22 @@ async function probe(port: number): Promise<Health> {
 }
 
 /**
- * Show the bridge that this extension was built by the same user (packages/bridge/src/pair.ts). The build left the
- * secret in the extension's folder; what is sent is an answer to the bridge's own nonce, never the secret, because
- * anything could be listening on the port. Null for a copy that has none, such as a downloaded release.
+ * An answer to the bridge's nonce that only somebody who knows the secret can give (packages/bridge/src/pair.ts).
+ * The secret itself is never sent: anything could be listening on the port.
  */
-async function pairProof(nonce: string): Promise<string | null> {
+async function prove(secret: string, nonce: string): Promise<string> {
+  const text = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", text.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, text.encode(`helm-ext|${nonce}`));
+  return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The secret the build left in the extension's folder. None in a copy from elsewhere, such as a downloaded release. */
+async function builtSecret(): Promise<string | null> {
   try {
     const r = await fetch(chrome.runtime.getURL("pair.json"), { cache: "no-store" });
     const { token } = (await r.json()) as { token?: unknown };
-    if (typeof token !== "string" || !token) return null;
-    const text = new TextEncoder();
-    const key = await crypto.subtle.importKey("raw", text.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-    const mac = await crypto.subtle.sign("HMAC", key, text.encode(`helm-ext|${nonce}`));
-    return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return typeof token === "string" && token ? token : null;
   } catch {
     return null;
   }
@@ -185,14 +190,24 @@ export async function connect(): Promise<void> {
     // while yielded, stay quietly "disconnected" instead of flickering through "connecting"
     setConn(yielded ? { port, nextRetryAt: undefined } : { status: "connecting", port, nextRetryAt: undefined });
     const health = await probe(port);
-    const proof = health.pair ? await pairProof(health.pair.nonce) : null;
+    const nonce = health.pair?.nonce;
+    const secret = nonce ? await builtSecret() : null;
+    const proof = nonce && secret ? await prove(secret, nonce) : null;
+    const auth = nonce && store.settings.token ? await prove(store.settings.token, nonce) : null;
     if (again) return;
     if (!health.up) return scheduleRetry(`No Helm bridge on 127.0.0.1:${port}`);
-    if (!health.welcome && !proof) return scheduleRetry(NO_FIREFOX_MSG, YIELD_RETRY_MS, true);
-    if (health.pair?.needed && !proof && !store.settings.token) return scheduleRetry(NOT_PAIRED_MSG, YIELD_RETRY_MS, true);
+    if (!health.welcome && !proof && !auth) return scheduleRetry(NO_FIREFOX_MSG, YIELD_RETRY_MS, true);
+    if (health.pair?.needed && !proof && !auth) return scheduleRetry(NOT_PAIRED_MSG, YIELD_RETRY_MS, true);
     if (yielded && health.busy) return scheduleRetry(YIELD_MSG, YIELD_RETRY_MS);
     yielded = false;
-    open(port, proof, health.token ? TOKEN_MSG : health.pair?.needed ? NOT_PAIRED_MSG : undefined);
+    const why = health.token
+      ? TOKEN_MSG
+      : health.pair?.needed
+        ? NOT_PAIRED_MSG
+        : !nonce && store.settings.token
+          ? OLD_BRIDGE_MSG
+          : undefined;
+    open(port, { pair: proof, auth }, why);
   } catch (e) {
     // e.g. a malformed port in settings makes the WebSocket constructor throw
     scheduleRetry(`Could not connect: ${(e as Error).message}`);
@@ -206,10 +221,9 @@ export async function connect(): Promise<void> {
 }
 
 /** `closed`: what it most likely means when the bridge turns the connection down (a refused socket gives no reason). */
-function open(port: number, proof: string | null, closed?: string): void {
+function open(port: number, proofs: { pair: string | null; auth: string | null }, closed?: string): void {
   const q = new URLSearchParams();
-  if (store.settings.token) q.set("token", store.settings.token);
-  if (proof) q.set("pair", proof);
+  for (const [k, v] of Object.entries(proofs)) if (v) q.set(k, v);
   const sock = new WebSocket(`ws://127.0.0.1:${port}/ext${q.size ? `?${q}` : ""}`);
   let opened = false;
   ws = sock;
