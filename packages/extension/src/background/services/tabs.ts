@@ -9,6 +9,7 @@ import { currentTab, type Holder } from "./agent-tabs.ts";
 import { dropApprovalsForTab } from "./approvals.ts";
 import { detach, isAttached } from "./cdp.ts";
 import { onBrowserOpened } from "./effects.ts";
+import { initFront, onShown, onWindowGone } from "./front.ts";
 import { bumpNav, notifyLoaded, notifyParsed } from "./page.ts";
 import { installHooks } from "./page-hooks.ts";
 
@@ -125,12 +126,23 @@ export function forgetTabState(tabId: number): void {
   store.changed();
 }
 
+/** A tab an agent works in, as opposed to one it only may use. */
+function usedByAgent(tabId: number): boolean {
+  const m = store.peek(tabId);
+  return Boolean(m?.owned || m?.grantOnce || m?.lease);
+}
+
 export function initTabListeners(): void {
   chrome.tabs.onUpdated.addListener((tabId, info) => {
     if (info.status === "complete") notifyLoaded(tabId);
     if (info.title || info.favIconUrl || info.url || info.status || info.pinned !== undefined || info.mutedInfo) store.changed();
   });
-  chrome.tabs.onActivated.addListener(() => store.changed());
+  chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+    onShown(tabId, windowId, usedByAgent);
+    store.changed();
+  });
+  chrome.windows.onRemoved.addListener(onWindowGone);
+  void initFront().catch(() => {});
   chrome.tabs.onReplaced?.addListener((added, removed) => {
     const m = store.tabs.get(removed);
     if (m) {

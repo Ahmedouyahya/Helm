@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- **Helm no longer pulls you back to its tab.** In demo mode, or with "Follow the agent" on, every step brought the agent's tab to the front, also right after you had left it. Now you stay where you go, until you look at an agent's tab again. The same holds when an agent asks to focus a tab, and when a page it works on opens a new one. A screenshot in Chromium puts your tab back when it is taken. Two agents at work no longer take turns in front.
+- **Fewer tabs.** An agent that opens an address one of its tabs already shows gets that tab back, with only what changed on it (`new: true` opens a second one). Tabs of an agent that ended close after 5 unused minutes instead of 30.
+- **Chats and other live apps are there when they open.** Discord and apps like it get their content over a socket, which Helm did not count as loading, so the first snapshot came back half empty.
+- **Shorter snapshots and text.** A row or heading that only wraps a button or link of the same name is no longer listed as well, and `browser_read` keeps "ann - 21:13" on one line.
+- `browser_scroll` takes a CSS selector as `container`.
+
 ## 0.2.1
 
 - **Security:** a token typed into Settings is proved to the bridge like the build's own secret, and no longer sent. If you use `HELM_TOKEN`, restart your agent once after this update.

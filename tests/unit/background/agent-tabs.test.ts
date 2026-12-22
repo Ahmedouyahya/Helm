@@ -383,3 +383,25 @@ it("a closed tab leaves nothing behind in Helm's list", async () => {
   await exec("browser_tab_close", { tabId: a });
   expect(store.tabs.has(a)).toBe(false);
 });
+
+describe("an address the agent already has open", () => {
+  const url = "https://a.test/list";
+  it("is that tab, not a second one", async () => {
+    const first = await open(url);
+    const r = await exec("browser_tab_open", { url, snapshot: false });
+    expect(r.text).toMatch(new RegExp(`^Tab ${first} already shows`));
+    expect([...fake.tabs.values()].filter((t) => t.url === url)).toHaveLength(1);
+    await exec("browser_tab_open", { url, new: true, snapshot: false }).catch(() => {});
+    expect([...fake.tabs.values()].filter((t) => t.url === url)).toHaveLength(2);
+  });
+
+  it("is left alone when it is another agent's, the user's or kept for them", async () => {
+    const theirs = await open(url, B);
+    const mine = fake.addTab({ url });
+    const kept = await open(url);
+    store.meta(kept).keep = true;
+    const r = await exec("browser_tab_open", { url, snapshot: false }).catch((e) => e);
+    expect(String(r.text ?? r.message)).not.toMatch(/^Tab \d+ already/);
+    expect([theirs, mine.id, kept].every((id) => fake.tabs.has(id))).toBe(true);
+  });
+});

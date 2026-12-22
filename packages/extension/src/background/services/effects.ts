@@ -4,6 +4,7 @@ import { groupTab, own } from "./agent-tabs.ts";
 import { writeClipboard } from "./clipboard.ts";
 import { downloadLines, expectDownloads } from "./downloads.ts";
 import { onTabOpened } from "./flows.ts";
+import { returnFrom } from "./front.ts";
 
 /**
  * New tabs, copies and files a page asks for while the agent acts on it.
@@ -116,7 +117,10 @@ export function onBrowserOpened(sourceTabId: number, tabId: number, url: string)
   if (!fx || fx.tabs.some((t) => t.id === tabId)) return;
   void track(
     fx,
-    chrome.tabs.get(tabId).then((t) => adopt(fx, sourceTabId, tabId, t.windowId, url)),
+    chrome.tabs.get(tabId).then(async (t) => {
+      adopt(fx, sourceTabId, tabId, t.windowId, url);
+      await returnFrom(t, sourceTabId);
+    }),
   );
 }
 

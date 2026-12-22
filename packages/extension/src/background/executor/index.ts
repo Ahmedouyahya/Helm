@@ -20,6 +20,7 @@ import type { Capability } from "../policy/rules.ts";
 import type { Holder } from "../services/agent-tabs.ts";
 import { withEffects } from "../services/effects.ts";
 import { flowsReady } from "../services/flows.ts";
+import { onStep } from "../services/front.ts";
 import { guardCall } from "../services/guard.ts";
 import { forgetMiss } from "../services/memory.ts";
 import { getTab } from "../services/page.ts";
@@ -330,8 +331,7 @@ async function preflight(
   const m = store.meta(tabId);
   if (!m.agent) m.agent = agent;
   // demo mode is for watching: the tab the agent works on comes forward
-  if ((store.settings.followAgent || store.settings.mode === "demo") && !tab.active)
-    await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+  await onStep(tab, store.settings.followAgent || store.settings.mode === "demo", session?.id);
   store.changed();
   syncOverlays();
 }

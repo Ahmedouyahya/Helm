@@ -6,7 +6,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0d9488" alt="MIT licence"></a>
   <img src="https://img.shields.io/badge/node-%E2%89%A522-0d9488" alt="Node 22 or newer">
   <img src="https://img.shields.io/badge/MCP-57%20tools-0d9488" alt="57 MCP tools">
-  <img src="https://img.shields.io/badge/tests-640%20unit%20%C2%B7%2086%20E2E-0d9488" alt="640 unit tests and 86 end-to-end checks">
+  <img src="https://img.shields.io/badge/tests-651%20unit%20%C2%B7%2088%20E2E-0d9488" alt="651 unit tests and 88 end-to-end checks">
   <img src="https://img.shields.io/badge/browsers-Brave%20%C2%B7%20Chrome%20%C2%B7%20Edge%20%C2%B7%20Firefox-0d9488" alt="Brave, Chrome, Edge, Firefox">
 </p>
 
@@ -439,7 +439,7 @@ npm run build       # bridge + extension
 npm run dev         # extension in watch mode
 npm run typecheck     # packages, tests and tooling scripts
 npm run lint          # Biome: lint, formatting, import order
-npm test              # 640 unit tests
+npm test              # 651 unit tests
 npm run test:coverage # with the coverage floor CI enforces
 npm run e2e           # 70 real-browser checks (builds its own dist-e2e)
 npm run e2e:firefox   # the same suite in Firefox
@@ -469,9 +469,9 @@ docs                 architecture, design, tool reference, decisions, roadmap
 Measured with Brave 158, Firefox 160 and Node 22 on Linux:
 
 - `npm run verify` - **exit 0**
-- Unit: **640/640**
-- E2E: **86/86** checks, including a five-step task measured four ways (the chart above), Stop ending human-paced typing mid-way, a background-tab click under 0.6 s, site memory across two visits, a recorded flow replayed and paused at a hand-off, private fields covered in screenshots, and the built-in assistant's calls in Activity
-- Firefox E2E: **87/87** checks: the same suite, with the deep-mode checks replaced by its own (deep mode refused cleanly, screenshots without a debugger, scripts on strict pages)
+- Unit: **651/651**
+- E2E: **88/88** checks, including a five-step task measured four ways (the chart above), Stop ending human-paced typing mid-way, a background-tab click under 0.6 s, site memory across two visits, a recorded flow replayed and paused at a hand-off, private fields covered in screenshots, and the built-in assistant's calls in Activity
+- Firefox E2E: **89/89** checks: the same suite, with the deep-mode checks replaced by its own (deep mode refused cleanly, screenshots without a debugger, scripts on strict pages)
 - No browser or bridge processes left after the E2E run; profile folders are removed
 
 ## License

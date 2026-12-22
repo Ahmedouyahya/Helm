@@ -287,11 +287,11 @@ export const inputTools = {
     changes: false,
     async run(a, ctx) {
       const { frameId, t } = target(a);
-      const c = a.container ? target({ ref: a.container }) : null;
+      const c = a.container ? target(/^e\d+(@\d+)?$/.test(a.container) ? { ref: a.container } : { selector: a.container }) : null;
       const r = await act(
         ctx,
         "scroll",
-        { direction: a.direction, amount: a.amount, to: a.to, ...t, container: c?.t.ref },
+        { direction: a.direction, amount: a.amount, to: a.to, ...t, container: c?.t },
         { frameId: c?.frameId ?? frameId, snapshot: a.snapshot },
       );
       return ok(r.text, r.data?.summary);

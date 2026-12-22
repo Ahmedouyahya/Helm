@@ -188,6 +188,10 @@ export function installHooks(cfg: { policy: DialogPolicy; promptText?: string })
   };
   const timers = new Map<unknown, { at: number; until: number }>();
   const requests = new Set<{ at: number }>();
+  /** sockets in their first exchange, and what to call when one sends */
+  const boots = new Set<{ at: number }>();
+  const asking = new Map<WebSocket, () => void>();
+  const SOCKET_QUIET_MS = 250;
   let chain = 0;
   try {
     const st = w.setTimeout;
@@ -337,6 +341,43 @@ export function installHooks(cfg: { policy: DialogPolicy; promptText?: string })
           },
         );
       } as typeof fetch;
+    // Apps like chats get their content over a socket, not by requests. Until its first exchange is over (the last
+    // answer was a moment ago), a new socket counts as work under way. After that it is news, not loading.
+    const NativeSocket = w.WebSocket;
+    if (typeof NativeSocket === "function") {
+      const boot = (s: WebSocket) => {
+        const rec = { at: Date.now() };
+        boots.add(rec);
+        let over: ReturnType<typeof setTimeout> | undefined;
+        const end = () => {
+          boots.delete(rec);
+          s.removeEventListener("message", heard);
+          asking.delete(s);
+        };
+        const heard = () => {
+          clearTimeout.call(w, over);
+          over = nativeTimeout.call(w, end, SOCKET_QUIET_MS) as unknown as typeof over;
+        };
+        asking.set(s, () => {
+          // it asked for something: the answer is still to come
+          clearTimeout.call(w, over);
+          rec.at = Date.now();
+        });
+        s.addEventListener("message", heard);
+        s.addEventListener("close", end, { once: true });
+      };
+      w.WebSocket = new Proxy(NativeSocket, {
+        construct(of, args, by) {
+          const s = Reflect.construct(of, args, by) as WebSocket;
+          try {
+            boot(s);
+          } catch {
+            /* the page gets its socket all the same */
+          }
+          return s;
+        },
+      });
+    }
     for (const [proto, method] of [
       [w.WebSocket?.prototype, "send"],
       [w.Worker?.prototype, "postMessage"],
@@ -346,6 +387,7 @@ export function installHooks(cfg: { policy: DialogPolicy; promptText?: string })
       if (typeof native !== "function") continue;
       (proto as unknown as Record<string, unknown>)[method] = function (this: unknown, ...a: unknown[]) {
         askedAt = Date.now();
+        asking.get(this as WebSocket)?.();
         return native.apply(this, a);
       };
     }
@@ -375,9 +417,11 @@ export function installHooks(cfg: { policy: DialogPolicy; promptText?: string })
     }
     let n = 0;
     for (const r of requests) if (r.at >= since && now - r.at < REQUEST_MAX_AGE_MS) n++;
+    let b = 0;
+    for (const r of boots) if (r.at >= since && now - r.at < REQUEST_MAX_AGE_MS) b++;
     const sure = now - askedAt < ASKED_MS ? 0 : early ? 2 : 1;
-    // "timers requests complete sure": a string, because objects do not cross from the page's world
-    document.dispatchEvent(new CustomEvent("__helm_busy", { detail: `${t} ${n} ${complete ? 1 : 0} ${sure}` }));
+    // "timers requests complete sure sockets": a string, because objects do not cross from the page's world
+    document.dispatchEvent(new CustomEvent("__helm_busy", { detail: `${t} ${n} ${complete ? 1 : 0} ${sure} ${b}` }));
   });
 
   // ── pop-ups and copies during an agent action (content/effects.ts passes them on) ──

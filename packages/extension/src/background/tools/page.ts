@@ -416,7 +416,7 @@ const PARTS_CAP_MS = 1500;
  */
 export async function arrived(tabId: number, loaded: boolean): Promise<string> {
   const { url } = await getTab(tabId);
-  const settle = () => send(tabId, 0, "idle", { afterLoad: true, capMs: 2000 }, 5000).catch(() => null);
+  const settle = () => send(tabId, 0, "idle", { afterLoad: true, capMs: 2000 }, 8000).catch(() => null);
   let page = isScriptable(url) ? await settle() : null;
   // parts the page pulls in by import() come after its own files, and bring content of their own
   for (const until = Date.now() + PARTS_CAP_MS; page && !codeArrived(tabId) && Date.now() < until; ) {

@@ -222,7 +222,7 @@
   "set.onRequest": "On request",
   "set.everyStep": "Every step",
   "set.follow": "Follow the agent",
-  "set.followHint": "Bring the tab the agent works on to the front. Demo mode always does.",
+  "set.followHint": "Bring the tab the agent works on to the front. Demo mode always does. When you go to another tab, Helm leaves you there.",
   "set.autoDeep": "Auto deep mode",
   "set.autoDeepHint": "Let the agent turn on deep mode without asking.",
   "set.strict": "Scripts on strict pages",

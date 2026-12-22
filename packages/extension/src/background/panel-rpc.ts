@@ -25,6 +25,7 @@ import {
   stopRecording,
   undoStep,
 } from "./services/flows.ts";
+import { followAgain } from "./services/front.ts";
 import { testReviewer } from "./services/guard.ts";
 import { editMemory, forget, listSites, siteMap } from "./services/memory.ts";
 import { clearLog, entries, startCapture, stopCapture } from "./services/network.ts";
@@ -113,6 +114,7 @@ const handlers: Handlers = {
       }
     }
     const patch = checkedSettings(r.patch);
+    if (patch.followAgent || patch.mode === "demo") followAgain();
     Object.assign(store.settings, patch);
     if (patch.downloadFolder !== undefined) syncFolder();
     store.changed();

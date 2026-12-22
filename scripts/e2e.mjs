@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { inflateSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import { findFirefox, launchFirefox } from "./lib-firefox.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -108,6 +108,16 @@ function fixtureServer() {
     }
     res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
     res.end(readFileSync(file));
+  });
+  // a chat's server: it says hello, and answers with the messages half a second after it was asked
+  new WebSocketServer({ server }).on("connection", (ws) => {
+    ws.send(JSON.stringify({ op: "hello" }));
+    ws.on("message", () =>
+      setTimeout(
+        () => ws.send(JSON.stringify({ op: "ready", rows: Array.from({ length: 12 }, (_, i) => ["ann", `21:${i + 13}`, `Hi ${i}`]) })),
+        500,
+      ),
+    );
   });
   return new Promise((r) => server.listen(0, "127.0.0.1", () => r(server)));
 }
@@ -265,6 +275,8 @@ async function mcpClient(port, label = "e2e") {
   const client = new Client({ name: `helm-${label}`, version: "1.0.0" });
   await client.connect(transport);
   const call = async (name, args = {}) => {
+    // most checks want a page of their own, whatever an earlier one left open
+    if (name === "browser_tab_open" && args.new === undefined) args = { ...args, new: true };
     const t0 = performance.now();
     const r = await client.callTool({ name, arguments: args }, undefined, { timeout: 180_000 });
     const text = r.content
@@ -2160,6 +2172,8 @@ async function main() {
       await set("off");
       const no = await call("browser_screenshot", { tabId: tab });
       assert(no.isError && /DENIED/.test(no.text) && /screen view off/.test(no.text), no.text);
+      // the user looks at it: a picture comes only from a tab that is showing
+      await evalSw(`chrome.tabs.update(${tab}, { active: true }).then(() => true)`);
       await set("auto");
       const c = await call("browser_click", { label: "I agree to the terms", tabId: tab });
       assert(!c.isError && c.images.length === 1, `expected one picture with the click, got ${c.images.length}: ${c.text}`);
@@ -2173,7 +2187,7 @@ async function main() {
   });
 
   await test("demo mode brings the tab forward and still completes actions", async () => {
-    await evalSw("(__helm.store.settings.mode = 'demo', __helm.store.changed(), true)");
+    await setting({ mode: "demo" });
     try {
       const o = await call("browser_tab_open", { url: `${base}/long.html` });
       const tab = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
@@ -2187,11 +2201,64 @@ async function main() {
       await call("browser_tab_close", { tabId: tab });
       return `two smooth scrolls in ${ms} ms`;
     } finally {
-      await evalSw("(__helm.store.settings.mode = 'fast', __helm.store.changed(), true)");
+      await setting({ mode: "fast" });
+    }
+  });
+
+  await test("a chat that gets its content over a socket is there when the tab opens, each thing once", async () => {
+    const o = await call("browser_tab_open", { url: `${base}/chat.html` });
+    const tabId = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+    assert(/link "general"/.test(o.text) && /textbox "Message #general"/.test(o.text), `opened too early: ${o.text}`);
+    assert((o.text.match(/"Server one"/g) ?? []).length === 1, `listed more than once: ${o.text}`);
+    const r = await call("browser_read", { tabId });
+    assert(/ann \u2014 21:13/.test(r.text), r.text);
+    const s = await call("browser_scroll", { tabId, container: "#log", to: "bottom" });
+    assert(!s.isError && /inside/.test(s.text) && !/now at 0\//.test(s.text), s.text);
+    const again = await call("browser_tab_open", { url: `${base}/chat.html`, new: false });
+    assert(again.text.startsWith(`Tab ${tabId} already shows`), again.text);
+    assert(again.text.length < o.text.length, "the page was sent again");
+    await call("browser_tab_close", { tabId });
+    return `${Math.round(o.ms)} ms to open, ${o.text.length} characters`;
+  });
+
+  await test("a user who goes to another tab is not pulled back", async () => {
+    await setting({ mode: "demo" });
+    const mine = await evalSw(`chrome.tabs.create({ url: "${base}/nav-target.html", active: false }).then((t) => t.id)`);
+    const inFront = (id) => evalSw(`chrome.tabs.get(${id}).then((t) => t.active)`);
+    try {
+      const o = await call("browser_tab_open", { url: `${base}/long.html` });
+      const tab = Number(/Opened tab (\d+)/.exec(o.text)?.[1]);
+      assert(await inFront(tab), "the agent's tab was not shown at first");
+      await sleep(400);
+      const go = (id) => evalSw(`chrome.tabs.update(${id}, { active: true }).then(() => true)`);
+      await go(mine);
+      await sleep(300);
+      for (const [tool, args] of [
+        ["browser_scroll", { to: "bottom", tabId: tab }],
+        ["browser_screenshot", { tabId: tab }],
+        ["browser_tab_focus", { tabId: tab }],
+        ["browser_tab_update", { tabId: tab, duplicate: true }],
+        ["browser_tab_open", { url: `${base}/form.html`, active: true }],
+      ]) {
+        const r = await call(tool, args);
+        assert(!r.isError, `${tool}: ${r.text}`);
+        assert(await inFront(mine), `${tool} took the user away from their tab`);
+      }
+      // back at the agent's tab, it is followed again
+      await go(tab);
+      await sleep(300);
+      await call("browser_scroll", { to: "top", tabId: tab });
+      const next = await call("browser_tab_open", { url: `${base}/form.html` });
+      assert(await inFront(Number(/Opened tab (\d+)/.exec(next.text)?.[1])), "following did not start again");
+    } finally {
+      await setting({ mode: "fast" });
+      await evalSw(`chrome.tabs.remove(${mine}).then(() => true)`);
+      await call("browser_tab_close", { all: true });
     }
   });
 
   await test("pause blocks calls with PAUSED; resume restores", async () => {
+    await call("browser_tab_open", { url: `${base}/form.html`, snapshot: false });
     await evalSw("__helm.setPaused(true)");
     const r = await call("browser_snapshot");
     assert(r.isError && /PAUSED/.test(r.text), r.text);

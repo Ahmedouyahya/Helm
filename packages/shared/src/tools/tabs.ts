@@ -16,13 +16,14 @@ export const tabsTools = [
     name: "browser_tab_open",
     title: "Open tab",
     description:
-      "Open a new tab of your own (no approval needed) and return its snapshot. Use this to start any task. Your tabs are grouped together; reuse one with browser_navigate when you no longer need its page, and close them when you are done.",
+      "Open a new tab of your own (no approval needed) and return its snapshot. Use this to start any task. One tab is enough for most tasks: go on in it with browser_navigate or by clicking, and open another only to keep both pages. An address one of your tabs already shows gives you that tab. Close them when you are done.",
     schema: z.object({
       url: z.string().optional().describe("URL to open (default about:blank). Scheme optional: 'example.com' works."),
       active: z
         .boolean()
         .optional()
         .describe("Bring the new tab to the front (default false: the agent works in the background so the user can keep their tab)."),
+      new: z.boolean().optional().describe("Open a second tab although one of yours already shows this address."),
       windowId: z.number().int().optional(),
       snapshot: snapshot.optional(),
     }),
@@ -41,7 +42,8 @@ export const tabsTools = [
   tool({
     name: "browser_tab_focus",
     title: "Focus tab",
-    description: "Bring a tab (and its window) to the front.",
+    description:
+      "Bring a tab (and its window) to the front for the user to see. You never need this to act on a tab: every tool works in the background. When the user has gone to another tab, it stays where it is.",
     schema: z.object({ tabId: z.number().int() }),
   }),
   tool({

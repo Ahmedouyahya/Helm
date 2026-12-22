@@ -35,17 +35,19 @@ function workerSleep(ms: number): Promise<void> {
  * hook (background/services/page-hooks.ts). 0 when the hook is not installed. `complete` says the hook
  * was there before the page's first script, so nothing is missing from the counts; `sure` says it saw
  * nothing start that it cannot count (2: and was there early, 1: but came after the page was parsed).
+ * `sockets` counts those still in their first exchange, by which chats and dashboards get their content.
  * `own` counts only what started since the action did. The answer comes from the page's world, so it only
  * ever decides how long to wait, within the caller's cap.
  */
-export function pageBusy(own = false): { timers: number; requests: number; complete: boolean; sure: number } {
-  const n = { timers: 0, requests: 0, complete: false, sure: 0 };
+export function pageBusy(own = false): { timers: number; requests: number; complete: boolean; sure: number; sockets: number } {
+  const n = { timers: 0, requests: 0, complete: false, sure: 0, sockets: 0 };
   const on = (e: Event) => {
-    const [t, r, complete, sure] = String((e as CustomEvent).detail).split(" ");
+    const [t, r, complete, sure, sockets] = String((e as CustomEvent).detail).split(" ");
     n.timers = Number(t) || 0;
     n.requests = Number(r) || 0;
     n.complete = complete === "1";
     n.sure = Number(sure) || 0;
+    n.sockets = Number(sockets) || 0;
   };
   document.addEventListener("__helm_busy", on);
   document.dispatchEvent(new CustomEvent("__helm_busy?", { detail: own ? "own" : "all" }));
@@ -81,6 +83,8 @@ export const QUIET_MS = 200;
 const SURE_QUIET_MS = 60;
 /** The same after a load, or when the hook came late: more may be on its way that the hook does not see. */
 const LATE_QUIET_MS = 120;
+/** Longer than a caller's cap by at most this, for a page that gets its content over a socket. */
+const SOCKET_EXTRA_MS = 3000;
 /** A page whose DOM never rests (a clock, a ticker, an animation) is not waited for longer than this. */
 const RESTLESS_MS = 1200;
 /** How long a page that took over a link may take to begin going there: a busy one has scripts to run first. */
@@ -115,6 +119,7 @@ export async function waitIdle(quietMs = QUIET_MS, capMs = 3000, own = true, lea
   let doneAt = t0;
   let wasBusy = false;
   let sawWork = false;
+  let cap = capMs;
   const short = Math.min(quietMs, SURE_QUIET_MS);
   const obs = new MutationObserver(() => {
     last = performance.now();
@@ -126,7 +131,7 @@ export async function waitIdle(quietMs = QUIET_MS, capMs = 3000, own = true, lea
   try {
     for (;;) {
       const now = performance.now();
-      const left = capMs - (now - t0);
+      const left = cap - (now - t0);
       if (left <= 0) return { quiet: false, ms: Math.round(now - t0) };
       const since = now - last;
       if (since < short && now - t0 < RESTLESS_MS) {
@@ -137,7 +142,8 @@ export async function waitIdle(quietMs = QUIET_MS, capMs = 3000, own = true, lea
         // what the page was fetching before the action may still be its content, but holds it only briefly
         const busy = pageBusy(own && now - t0 >= OTHERS_HOLD_MS);
         const timers = since < quietMs + TIMER_HOLD_MS ? busy.timers : 0;
-        const pending = timers + busy.requests > 0;
+        const pending = timers + busy.requests + busy.sockets > 0;
+        if (busy.sockets) cap = Math.max(cap, Math.min(capMs + SOCKET_EXTRA_MS, now - t0 + 1000));
         if (wasBusy && !pending) doneAt = now;
         wasBusy = pending;
         sawWork ||= pending;

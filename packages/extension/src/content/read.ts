@@ -1,6 +1,6 @@
 import { READ_CAP } from "@helm/shared/constants";
 import { HelmError } from "@helm/shared/errors";
-import { capText, normalizeText } from "@helm/shared/text";
+import { capText, joinMarks, normalizeText } from "@helm/shared/text";
 import {
   accName,
   clean,
@@ -51,7 +51,7 @@ export function read(a: TargetArgs & { maxChars?: number; match?: string; value?
   } else ({ el, source } = mainRoot());
   const raw = (el as HTMLElement).innerText ?? el.textContent ?? "";
   // redact password values that may appear in text (rare, but never echo them)
-  const text = capText(normalizeText(raw), a.maxChars ?? READ_CAP);
+  const text = capText(joinMarks(normalizeText(raw)), a.maxChars ?? READ_CAP);
   return {
     text: text || "(no readable text)",
     source,

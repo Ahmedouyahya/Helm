@@ -33,7 +33,7 @@ export async function scroll(
     amount?: number;
     to?: "top" | "bottom";
     ref?: string;
-    container?: string;
+    container?: TargetArgs;
   },
 ): Promise<ActionResult> {
   // demo mode scrolls at a pace the viewer can follow; fast mode jumps
@@ -46,7 +46,7 @@ export async function scroll(
     await waitIdle(200, 1500);
     return { summary: `Scrolled ${describe(el)} into view`, target: targetOf(el) };
   }
-  const target: Element | Window = a.container ? resolve({ ref: a.container }).el : scrollTarget();
+  const target: Element | Window = a.container ? resolve(a.container).el : scrollTarget();
   const isWin = target === window;
   const box = isWin ? null : (target as Element);
   const viewportH = isWin ? innerHeight : (target as Element).clientHeight;

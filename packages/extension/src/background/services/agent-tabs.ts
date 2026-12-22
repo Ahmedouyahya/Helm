@@ -1,8 +1,10 @@
 import { type SessionInfo, shortUrl } from "@helm/shared";
 import type { ClosedTab } from "../../common/types.ts";
 import { CLOSED_TABS_KEPT, LEASE_MS } from "../core/config.ts";
+import { sessionGone } from "../core/sessions.ts";
 import { store, type TabMeta } from "../core/store.ts";
 import { disableDeep } from "./deep/lifecycle.ts";
+import { asHelm } from "./front.ts";
 
 /**
  * The agent's tabs from open to close: where a new one goes, which one a call means when it names
@@ -78,12 +80,14 @@ export function currentTab(by: Holder = {}): number | undefined {
 }
 
 const QUIET_MS = 5 * 60_000;
+/** Minutes until the unused tabs of an agent that ended are closed or given back. */
+const GONE_IDLE_MIN = 5;
 /** The other agent a tab belongs to, or undefined when `by` may hand it on or close it. */
 export function heldByOther(tabId: number, by: Holder): string | undefined {
   const m = store.peek(tabId);
   if (!m?.lease || !by.session || m.lease.session === by.session.id) return undefined;
   // the same agent after a restart may; until its old session is long quiet it could be a second one at work
-  if (m.agent === by.agent && Date.now() - m.lease.at >= QUIET_MS) return undefined;
+  if (m.agent === by.agent && (sessionGone(m.lease.session) || Date.now() - m.lease.at >= QUIET_MS)) return undefined;
   return m.lease.agent;
 }
 
@@ -124,8 +128,8 @@ export function openTab(
     await p.may?.();
     const windowId = p.windowId ?? (await homeWindow(p));
     let tab: chrome.tabs.Tab | undefined;
-    if (windowId === undefined && store.settings.agentWindow === "own") tab = await openWindow(p.url, p.active);
-    else tab = await chrome.tabs.create({ url: p.url, active: p.active, ...(windowId !== undefined ? { windowId } : {}) });
+    if (windowId === undefined && store.settings.agentWindow === "own") tab = await asHelm(() => openWindow(p.url, p.active));
+    else tab = await asHelm(() => chrome.tabs.create({ url: p.url, active: p.active, ...(windowId !== undefined ? { windowId } : {}) }));
     if (tab?.id !== undefined) {
       own(tab.id, p);
       void groupTab(tab.id, tab.windowId, p);
@@ -220,7 +224,7 @@ export async function closeTabs(ids: readonly number[], why: ClosedTab["why"]): 
   }));
   const kept = closed.filter((_, i) => /^https?:/i.test(going[i]?.url ?? "") && !going[i]?.incognito);
   store.closedTabs = [...kept, ...store.closedTabs].slice(0, CLOSED_TABS_KEPT);
-  await chrome.tabs.remove(closed.map((t) => t.tabId));
+  await asHelm(() => chrome.tabs.remove(closed.map((t) => t.tabId)));
   store.changed();
   return closed;
 }
@@ -290,7 +294,9 @@ export async function tidyTabs(now = Date.now()): Promise<{ closed: ClosedTab[];
       if (!minutes || store.paused || store.takeover || inUse(t, m)) continue;
       const last = Math.max(m.lastUsed, m.seen ?? 0, m.since ?? 0);
       if (!last) m.since = now;
-      if (now - (last || now) < minutes * 60_000) continue;
+      // nobody comes back for the tabs of a session that ended, except its agent, soon
+      const idle = sessionGone(m.lease?.session) ? Math.min(minutes, GONE_IDLE_MIN) : minutes;
+      if (now - (last || now) < idle * 60_000) continue;
       if (m.owned) close.push(t.id as number);
       else returned.push(t.id as number);
     }

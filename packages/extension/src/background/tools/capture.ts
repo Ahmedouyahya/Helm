@@ -5,6 +5,7 @@ import { store } from "../core/store.ts";
 import { base64ToBytes, bytesToBase64 } from "../services/base64.ts";
 import { cdp, isAttached } from "../services/cdp.ts";
 import { deepLayout } from "../services/deep/layout.ts";
+import { keepingPlace } from "../services/front.ts";
 import { getTab, send, snapshotText } from "../services/page.ts";
 import { withMasks } from "../services/privacy.ts";
 import { sleep, target } from "./common.ts";
@@ -14,21 +15,25 @@ function stripDataUrl(d: string): string {
   return d.slice(d.indexOf(",") + 1);
 }
 
-/** What the tab shows. Chromium only sees the active tab of a window, so there the tab comes forward first. */
+/** What the tab shows. Chromium only sees the active tab of a window, so there the tab comes forward for the moment it takes. */
 async function captureVisible(tabId: number, format: "png" | "jpeg", quality?: number): Promise<{ data: string; activated: boolean }> {
   const direct = captureTab(tabId, { format, quality });
   if (direct) return { data: stripDataUrl(await direct.catch(captureFailed)), activated: false };
   const tab = await getTab(tabId);
-  let activated = false;
-  if (!tab.active) {
+  if (tab.active) return { data: await captureFront(tab.windowId, format, quality), activated: false };
+  const data = await keepingPlace(tab.windowId, async () => {
     await chrome.tabs.update(tabId, { active: true });
-    activated = true;
     await sleep(120);
-  }
+    return captureFront(tab.windowId, format, quality);
+  });
+  return { data, activated: true };
+}
+
+async function captureFront(windowId: number, format: "png" | "jpeg", quality?: number): Promise<string> {
   for (let i = 0; i < 3; i++) {
     try {
-      const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format, quality });
-      return { data: stripDataUrl(url), activated };
+      const url = await chrome.tabs.captureVisibleTab(windowId, { format, quality });
+      return stripDataUrl(url);
     } catch (e) {
       // MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND
       if (/MAX_CAPTURE|quota/i.test(String(e))) await sleep(550);
@@ -169,7 +174,7 @@ export const captureTools = {
             } else {
               const s = await captureVisible(ctx.tabId, format, a.quality);
               data = s.data;
-              if (s.activated) note = " (tab was brought to the front to capture it)";
+              if (s.activated) note = " (the tab came to the front for a moment to capture it)";
             }
           } finally {
             await send(ctx.tabId, 0, annotated ? "annotate" : "overlayHide", annotated ? { on: false } : { hide: false }).catch(() => {});

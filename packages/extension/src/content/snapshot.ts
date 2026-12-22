@@ -192,6 +192,39 @@ function tellApart(nodes: SnapNode[], els: Map<number, Element>): void {
   }
 }
 
+/**
+ * One control is often several elements: a focusable row around its button, a heading around its link. When they
+ * have the same name the inner control says it all, so the wrapper is left out; a heading's level moves over.
+ */
+function withoutWrappers(nodes: SnapNode[], els: Map<number, Element>): SnapNode[] {
+  const drop = new Set<number>();
+  const same = (short: string, long: string) => long === short || (short.length > 2 && long.startsWith(`${short} (`));
+  const isPlain = (n: SnapNode) => n.role === "clickable" || n.role === "heading";
+  for (const [i, el] of els) {
+    const n = nodes[i] as SnapNode;
+    if (!n.name || !isPlain(n) || drop.has(i)) continue;
+    for (let j = i + 1; j <= i + 4; j++) {
+      const inner = els.get(j);
+      if (!inner || !el.contains(inner)) break;
+      const m = nodes[j] as SnapNode;
+      if (isPlain(m) || !same(n.name, m.name)) continue;
+      drop.add(i);
+      if (n.attrs?.level) m.attrs = { ...m.attrs, level: n.attrs.level };
+      if (n.role === "clickable")
+        // the title inside the row, beside the button of the same name
+        for (let k = i + 1; k <= i + 4; k++) {
+          const h = nodes[k];
+          if (h?.role === "heading" && h.name === n.name && el.contains(els.get(k) ?? null)) {
+            drop.add(k);
+            if (h.attrs?.level) m.attrs = { ...m.attrs, level: h.attrs.level };
+          }
+        }
+      break;
+    }
+  }
+  return drop.size ? nodes.filter((_, i) => !drop.has(i)) : nodes;
+}
+
 export function buildSnapshot(mode: SnapshotMode, scopeRef?: string): PageSnapshot {
   const t0 = performance.now();
   const root: Element | Document = scopeRef ? resolve({ ref: scopeRef }).el : document;
@@ -292,7 +325,7 @@ export function buildSnapshot(mode: SnapshotMode, scopeRef?: string): PageSnapsh
     title: document.title,
     viewport: { width: innerWidth, height: innerHeight },
     scroll: { x: scrollX, y: scrollY, maxY: Math.max(0, se.scrollHeight - innerHeight) },
-    nodes,
+    nodes: withoutWrappers(nodes, els),
     truncated,
     iframeCount,
     ms: Math.round(performance.now() - t0),

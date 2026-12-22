@@ -23,12 +23,13 @@ Timeout: 30 s
 
 ### `browser_tab_open`
 
-Open a new tab of your own (no approval needed) and return its snapshot. Use this to start any task. Your tabs are grouped together; reuse one with browser_navigate when you no longer need its page, and close them when you are done.
+Open a new tab of your own (no approval needed) and return its snapshot. Use this to start any task. One tab is enough for most tasks: go on in it with browser_navigate or by clicking, and open another only to keep both pages. An address one of your tabs already shows gives you that tab. Close them when you are done.
 
 | Param | Type | | Description |
 |---|---|---|---|
 | `url` | string |  | URL to open (default about:blank). Scheme optional: 'example.com' works. |
 | `active` | boolean |  | Bring the new tab to the front (default false: the agent works in the background so the user can keep their tab). |
+| `new` | boolean |  | Open a second tab although one of yours already shows this address. |
 | `windowId` | integer |  |  |
 | `snapshot` | boolean \\| `"full"` |  | What to report of the page afterwards. true (default): what changed, or the whole page when it is new to you. "full": the whole page. false: nothing. |
 
@@ -47,7 +48,7 @@ Timeout: 125 s
 
 ### `browser_tab_focus`
 
-Bring a tab (and its window) to the front.
+Bring a tab (and its window) to the front for the user to see. You never need this to act on a tab: every tool works in the background. When the user has gone to another tab, it stays where it is.
 
 | Param | Type | | Description |
 |---|---|---|---|
@@ -356,7 +357,7 @@ Scroll the page or a scrollable element. Use to:'top'|'bottom', a direction + am
 | `selector` | string |  | CSS selector, when there is no ref. |
 | `label` | string |  | Visible text or accessible name, when there is no ref. The closest match wins. |
 | `near` | string |  | With label, when several share it: text of the row or card it is in ("Order 42"). |
-| `container` | string |  | Scroll inside this scrollable element instead of the page. |
+| `container` | string |  | Ref or CSS selector of a scrollable element to scroll instead of the page. |
 | `tabId` | integer |  | Default: the Helm tab used last. |
 | `snapshot` | boolean \\| `"full"` |  | What to report of the page afterwards. true (default): what changed, or the whole page when it is new to you. "full": the whole page. false: nothing. |
 

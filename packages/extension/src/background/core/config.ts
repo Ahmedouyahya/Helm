@@ -40,7 +40,7 @@ export const OPEN_LOAD_TIMEOUT_MS = 20_000;
 export const CLOSED_TABS_KEPT = 10;
 export const DOWNLOADS_KEPT = 20;
 /** From this many open tabs on, opening another reminds the agent to close what it is done with. */
-export const TABS_NUDGE = 6;
+export const TABS_NUDGE = 4;
 /** A download that starts this long after an agent action on its page is still the action's. */
 export const DOWNLOAD_GRACE_MS = 10_000;
 /** browser_download wait returns a file that started up to this long before the call. */

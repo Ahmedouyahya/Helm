@@ -9,6 +9,25 @@ export function normalizeText(s: string): string {
     .trim();
 }
 
+const LOOSE = /^[\u2012-\u2015\-•·|:,;/()[\]]{1,3}$/;
+const OPENS = /^[([•]/;
+const CLOSES = /^[)\],;:]/;
+
+/** Pages lay out "ann - 21:13" as three boxes, which read as three lines. Marks alone on a line join their neighbours. */
+export function joinMarks(s: string): string {
+  const out: string[] = [];
+  let open = false;
+  for (const line of s.split("\n")) {
+    const last = out.length - 1;
+    const loose = LOOSE.test(line);
+    const attach = last >= 0 && out[last] !== "" && line !== "" && (open || (loose && !OPENS.test(line)));
+    if (attach) out[last] += CLOSES.test(line) || OPENS.test(out[last]?.slice(-1) ?? "") ? line : ` ${line}`;
+    else out.push(line);
+    open = loose && !CLOSES.test(line);
+  }
+  return out.join("\n");
+}
+
 export function capText(s: string, max: number): string {
   if (s.length <= max) return s;
   return `${s.slice(0, max)}\n… [truncated ${s.length - max} chars; pass a ref or a higher maxChars to read more]`;

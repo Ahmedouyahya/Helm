@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Chat · Fixture</title>
+<style>#log{height:120px;overflow:auto} .row span{display:block}</style></head>
+<body><main id="app"><p>Connecting</p></main>
+<script>
+const ws = new WebSocket(location.href.replace(/^http/, "ws"));
+ws.onopen = () => ws.send(JSON.stringify({ op: "identify" }));
+ws.onmessage = (e) => {
+  const d = JSON.parse(e.data);
+  if (d.op !== "ready") return;
+  document.getElementById("app").innerHTML =
+    '<div tabindex="0" aria-label="Server one"><div role="treeitem" tabindex="-1" aria-label="Server one">S</div></div>' +
+    '<h3><a href="#general">general</a></h3><div id="log">' +
+    d.rows.map((r) => '<div class="row"><span>' + r[0] + '</span><span>&mdash;</span><span>' + r[1] + '</span><p>' + r[2] + '</p></div>').join("") +
+    '</div><div contenteditable="true" role="textbox" aria-label="Message #general"></div>';
+};
+</script></body></html>

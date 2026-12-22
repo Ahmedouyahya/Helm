@@ -222,7 +222,7 @@
   "set.onRequest": "Sur demande",
   "set.everyStep": "Chaque étape",
   "set.follow": "Suivre l'agent",
-  "set.followHint": "Met au premier plan l'onglet où l'agent travaille. Le mode Démo le fait toujours.",
+  "set.followHint": "Met au premier plan l'onglet où l'agent travaille. Le mode Démo le fait toujours. Si vous passez à un autre onglet, Helm vous y laisse.",
   "set.autoDeep": "Mode profond automatique",
   "set.autoDeepHint": "L'agent active le mode profond sans demander.",
   "set.strict": "Scripts sur les pages strictes",

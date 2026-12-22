@@ -110,7 +110,7 @@ export const inputTools = [
       amount: z.number().optional(),
       to: z.enum(["top", "bottom"]).optional(),
       ...target,
-      container: ref.optional().describe("Scroll inside this scrollable element instead of the page."),
+      container: z.string().max(500).optional().describe("Ref or CSS selector of a scrollable element to scroll instead of the page."),
       tabId: tabId.optional(),
       snapshot: snapshot.optional(),
     }),

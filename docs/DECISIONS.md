@@ -389,3 +389,21 @@ Short records of the calls made while building Helm. The design document is in `
 **Why:** most hand-offs in real flows were "copy the number the page just made up". Replacing the text on save means the agent works as usual and does not write templates.
 
 **Cost:** a value shorter than three characters is only replaced when it is the whole text typed, since it would match by chance.
+
+## D59 - The tab in front is the user's choice
+
+**Chosen:** `services/front.ts` tells the switches Helm makes from the user's. Once the user leaves an agent's tab, nothing an agent does brings a tab forward in that window, until they look at a tab an agent works in, or the agents were quiet for five minutes.
+
+**Why:** following the agent used to mean activating its tab before each step, so a user who wanted to do something else was pulled back every few seconds. Every tool works in the background, so nothing is lost.
+
+## D60 - One address, one tab
+
+**Chosen:** `browser_tab_open` returns the agent's own tab when it already shows exactly that address, without loading it again. Tabs of other agents, the user's, and ones kept for the user are never taken. `new: true` asks for a second tab.
+
+**Why:** agents open a tab as the first step of every task and do not remember the last one, so the same page piled up. A note in the result did not change that. Going back also costs fewer tokens, since only changes are reported.
+
+## D61 - A socket's first exchange counts as loading
+
+**Chosen:** the page hook counts a new WebSocket as pending work until 250 ms after the answer to what the page first sent, for 2.5 s at most without one. The wait after a load is extended by up to 3 s only while such a socket is open.
+
+**Why:** chats and dashboards make no request that Helm could wait for, and look finished while they are empty. Later messages are news and hold nothing up.

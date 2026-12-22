@@ -48,3 +48,27 @@ describe("find", () => {
     expect(reading.find({ text: "Save early", exact: true }).count).toBe(1);
   });
 });
+
+describe("one entry per control", () => {
+  const names = () => buildSnapshot("interactive").nodes.map((n) => `${n.role} ${n.name}${n.attrs?.level ? ` h${n.attrs.level}` : ""}`);
+
+  it("leaves out a row or heading that only wraps a control of the same name", () => {
+    document.body.innerHTML = `
+      <div tabindex="0" aria-label="AI News"><div role="treeitem" aria-label="AI News">A</div></div>
+      <li tabindex="0"><button aria-label="Voice (category)"></button><h3>Voice</h3></li>
+      <h2><a href="/a">First post</a></h2>`;
+    expect(names()).toEqual(["treeitem AI News", "button Voice (category) h3", "link First post h2"]);
+  });
+
+  it("keeps a row that says more than the button in it", () => {
+    document.body.innerHTML = '<div tabindex="0">Mail from Ann <button>Archive</button></div><h2>Title</h2>';
+    expect(names()).toEqual(["clickable Mail from Ann Archive", "button Archive", "heading Title h2"]);
+  });
+
+  it("reads marks that stand alone on a line with their neighbours", async () => {
+    const { joinMarks } = await import("../../../packages/shared/src/text.ts");
+    expect(joinMarks("ann\n\u2014\n21:13\nHello\n[\n21:14\n]\nBye")).toBe("ann \u2014 21:13\nHello\n[21:14]\nBye");
+    expect(joinMarks("a\n\n-\n\nb")).toBe("a\n\n-\n\nb");
+    expect(joinMarks("Total\n-5")).toBe("Total\n-5");
+  });
+});

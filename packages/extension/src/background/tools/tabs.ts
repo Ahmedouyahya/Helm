@@ -10,11 +10,12 @@ import { closeTabs, count, giveBack, groupTab, heldByOther, openTab, own, placin
 import { requestApproval } from "../services/approvals.ts";
 import { disableDeep, enableDeep } from "../services/deep/lifecycle.ts";
 import { expectDownloads } from "../services/downloads.ts";
+import { asHelm, isAway, keepingPlace } from "../services/front.ts";
 import { withMemory } from "../services/memory.ts";
-import { getTab, snapshotAfter, snapshotText, viewer, waitForLoad, waitForStart } from "../services/page.ts";
+import { getTab, pageAfter, snapshotAfter, snapshotText, viewer, waitForLoad, waitForStart } from "../services/page.ts";
 import { injectHooks, pushOverlay, syncOverlays } from "../services/tabs.ts";
 import { pruneWatches } from "../services/watch.ts";
-import { normalizeUrl, ok } from "./common.ts";
+import { normalizeUrl, ok, sleep } from "./common.ts";
 import { arrived, noPage } from "./page.ts";
 import { type Ctx, say, type ToolSpecs } from "./types.ts";
 
@@ -34,6 +35,30 @@ async function mayOpen(ctx: Ctx): Promise<void> {
       `You have ${count(open.length)} open, the most the user allows for one agent.`,
       `Close the ones you are done with (browser_tab_close {tabId}, or {all:true, keep:[…]}) and open this one again, or use browser_navigate in one of them:\n${open.map((t) => tabLine(t)).join("\n")}`,
     );
+}
+
+/** Did a page come into this new tab? Not when the address was a file: then the tab closes, or stays blank. */
+async function committed(tabId: number, signal: AbortSignal): Promise<boolean> {
+  for (const until = Date.now() + 1500; ; await sleep(30, signal)) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    if (!t || t.url === "about:blank") return false;
+    if (t.url || Date.now() > until) return true;
+  }
+}
+
+/** The tab in which this agent, in this session or one that ended, already shows an address. */
+async function showing(url: string, ctx: Ctx): Promise<number | undefined> {
+  for (const [id, m] of store.tabs) {
+    if (!m.owned || m.keep || (m.lease && m.lease.session !== ctx.session?.id && m.agent !== ctx.agent) || heldByOther(id, ctx)) continue;
+    const t = await chrome.tabs.get(id).catch(() => null);
+    if (t && sameAddress(t.url, url)) return id;
+  }
+  return undefined;
+}
+
+function sameAddress(a: string | undefined, b: string): boolean {
+  if (!a || !URL.canParse(a) || !URL.canParse(b)) return false;
+  return new URL(a).href === new URL(b).href;
 }
 
 /** What the agent should know about its other tabs when it opens one more. */
@@ -117,11 +142,24 @@ export const tabTools = {
     scope: "none",
     async run(a, ctx) {
       const url = a.url ? normalizeUrl(a.url) : "about:blank";
+      const there = a.new || url === "about:blank" ? undefined : await showing(url, ctx);
+      if (there !== undefined) {
+        own(there, ctx);
+        const t = await getTab(there);
+        if (a.active && !isAway(t.windowId)) await asHelm(() => chrome.tabs.update(there, { active: true }), there);
+        await enforce({ moment: "after", tabId: there, url: t.url, agent: ctx.agent, signal: ctx.signal });
+        const head = `Tab ${there} already shows ${shortUrl(url, 100)}, so no new one was opened. It was not loaded again (browser_history {action:"reload"} does that); new:true opens a second tab.`;
+        return ok(
+          a.snapshot === false ? head : `${head}\n\n${await pageAfter(there, viewer(ctx), a.snapshot === "full")}`,
+          `Went back to ${shortUrl(url)}`,
+        );
+      }
       const others = await openTabs(ctx);
       const since = Date.now();
       const tab = await openTab({
         url,
-        active: a.active === true || (a.active === undefined && store.settings.mode === "demo"),
+        // a user who went to another tab stays there
+        active: (a.active ?? store.settings.mode === "demo") && !isAway(a.windowId),
         windowId: a.windowId,
         agent: ctx.agent,
         session: ctx.session,
@@ -140,8 +178,8 @@ export const tabTools = {
           if (!(e instanceof HelmError && e.code === "NO_TAB")) throw e;
           return ok(await noPage(url, tab.id, since), `${shortUrl(url)} was not a page`);
         }
-        // Firefox leaves the tab, blank
-        if ((await getTab(tab.id)).url === "about:blank") {
+        // Firefox leaves the tab, blank; Chromium closes it a moment later, and until then it has no address at all
+        if (!(await committed(tab.id, ctx.signal))) {
           await chrome.tabs.remove(tab.id).catch(() => {});
           return ok(await noPage(url, tab.id, since), `${shortUrl(url)} was not a page`);
         }
@@ -224,7 +262,12 @@ export const tabTools = {
     changes: false,
     async run(_a, ctx) {
       const t = await getTab(ctx.tabId);
-      await chrome.tabs.update(ctx.tabId, { active: true });
+      if (isAway(t.windowId))
+        return ok(
+          `Tab ${ctx.tabId} (${truncate(t.title ?? "", 60)}) stays in the background: the user went to another tab, and Helm does not pull them back. Every tool works on it there. If they should look at it, tell them so.`,
+          `Left tab ${ctx.tabId} in the background: you are in another tab`,
+        );
+      await asHelm(() => chrome.tabs.update(ctx.tabId, { active: true }), ctx.tabId);
       await chrome.windows.update(t.windowId, { focused: true }).catch(() => {});
       return ok(`Focused tab ${ctx.tabId} (${truncate(t.title ?? "", 60)}).`);
     },
@@ -310,7 +353,7 @@ export const tabTools = {
       if (a.duplicate) {
         const d = await placing(async () => {
           await mayOpen(ctx);
-          const copy = await chrome.tabs.duplicate(ctx.tabId);
+          const copy = await keepingPlace((await getTab(ctx.tabId)).windowId, () => chrome.tabs.duplicate(ctx.tabId));
           if (copy?.id !== undefined) own(copy.id, ctx, false);
           return copy;
         });
@@ -380,7 +423,7 @@ export const tabTools = {
         id = last?.tab?.sessionId ?? last?.window?.sessionId;
         if (!id) return ok("Nothing was closed recently.");
       }
-      const r = await chrome.sessions.restore(id);
+      const r = await keepingPlace(undefined, () => chrome.sessions.restore(id));
       const note = "It is a user tab: call browser_tab_claim to act on it.";
       return ok(r.tab ? `Restored tab ${r.tab.id} (${shortUrl(r.tab.url ?? "")}). ${note}` : `Restored window ${r.window?.id}. ${note}`);
     },
@@ -400,7 +443,7 @@ export const tabTools = {
             width: a.width,
             height: a.height,
             state: a.state,
-            focused: true,
+            focused: !isAway(),
           })
           .catch((e) => {
             // Firefox refuses the window; Chromium opens a normal one, which is reported below
