@@ -353,7 +353,11 @@ export const tabTools = {
       if (a.duplicate) {
         const d = await placing(async () => {
           await mayOpen(ctx);
-          const copy = await keepingPlace((await getTab(ctx.tabId)).windowId, () => chrome.tabs.duplicate(ctx.tabId));
+          const copy = await keepingPlace(
+            (await getTab(ctx.tabId)).windowId,
+            () => chrome.tabs.duplicate(ctx.tabId),
+            (t) => t?.id,
+          );
           if (copy?.id !== undefined) own(copy.id, ctx, false);
           return copy;
         });
@@ -423,7 +427,11 @@ export const tabTools = {
         id = last?.tab?.sessionId ?? last?.window?.sessionId;
         if (!id) return ok("Nothing was closed recently.");
       }
-      const r = await keepingPlace(undefined, () => chrome.sessions.restore(id));
+      const r = await keepingPlace(
+        undefined,
+        () => chrome.sessions.restore(id),
+        (s) => s.tab?.id,
+      );
       const note = "It is a user tab: call browser_tab_claim to act on it.";
       return ok(r.tab ? `Restored tab ${r.tab.id} (${shortUrl(r.tab.url ?? "")}). ${note}` : `Restored window ${r.window?.id}. ${note}`);
     },

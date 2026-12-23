@@ -7,7 +7,7 @@ Start here when the panel is not green or a call fails. Most problems are one of
 ```bash
 # 1. Is the bridge listening?
 curl -s http://127.0.0.1:8777/health
-# → {"name":"helm-bridge","version":"0.2.2","protocol":1,"extension":true,"pair":{"nonce":"...","needed":true}}
+# → {"name":"helm-bridge","version":"0.2.3","protocol":1,"extension":true,"pair":{"nonce":"...","needed":true}}
 
 # 2. Is your agent configured?
 npm run setup -- --list  # which agents Helm knows and found here
@@ -202,7 +202,7 @@ It stops when the folder has local changes or the branch has no upstream. Commit
 
 ### Panel is blank, stale, or shows an old version
 
-Reload the extension, close and reopen the side panel. Check the service worker console under `brave://extensions`. If the panel shows "v0.2.2" but you rebuilt, the browser is still running the old service worker.
+Reload the extension, close and reopen the side panel. Check the service worker console under `brave://extensions`. If the panel shows "v0.2.3" but you rebuilt, the browser is still running the old service worker.
 
 ### An agent tab closed by itself
 
