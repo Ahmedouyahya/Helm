@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- **Security:** in Chromium, a screenshot taken in the moment you switched tabs could show the tab you went to. Such a picture is now thrown away and the agent told to try again, and pictures of one window are taken one at a time.
+- Switching tabs during a screenshot no longer puts you back where you were.
+- A screenshot you stop while it waits its turn no longer brings its tab to the front afterwards.
+
 ## 0.2.2
 
 - **Helm no longer pulls you back to its tab.** In demo mode, or with "Follow the agent" on, every step brought the agent's tab to the front, also right after you had left it. Now you stay where you go, until you look at an agent's tab again. The same holds when an agent asks to focus a tab, and when a page it works on opens a new one. A screenshot in Chromium puts your tab back when it is taken. Two agents at work no longer take turns in front.

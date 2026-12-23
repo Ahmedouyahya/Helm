@@ -68,20 +68,26 @@ export async function onStep(tab: chrome.tabs.Tab, followed: boolean, session?: 
   if (!others) turns.set(tab.windowId, { session, at: now });
 }
 
-/** Do something for which the browser puts another tab in front, then put the user's back unless they moved on. */
-export async function keepingPlace<T>(windowId: number | undefined, run: () => Promise<T>): Promise<T> {
+/**
+ * Do something for which the browser puts another tab in front, then put the user's back. `brought` is the tab that
+ * came forward: when any other is there by then, the user moved on and is left where they are.
+ */
+export async function keepingPlace<T>(
+  windowId: number | undefined,
+  run: () => Promise<T>,
+  brought: number | ((result: T) => number | undefined),
+): Promise<T> {
   const front = async () =>
     (await chrome.tabs.query({ active: true, ...(windowId !== undefined ? { windowId } : { lastFocusedWindow: true }) }))[0];
   const was = await front().catch(() => undefined);
-  let during: number | undefined;
+  let came = typeof brought === "number" ? brought : undefined;
   try {
-    return await asHelm(async () => {
-      const r = await run();
-      during = (await front().catch(() => undefined))?.id;
-      return r;
-    });
+    const r = await asHelm(run, came);
+    if (typeof brought === "function") came = brought(r);
+    return r;
   } finally {
-    if (was?.id !== undefined && during !== was.id && (await front().catch(() => undefined))?.id === during) await show(was.id);
+    if (was?.id !== undefined && came !== undefined && came !== was.id && (await front().catch(() => undefined))?.id === came)
+      await show(was.id);
   }
 }
 

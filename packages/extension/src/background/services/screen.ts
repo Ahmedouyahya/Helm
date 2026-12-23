@@ -4,6 +4,7 @@ import { captureTab } from "../core/firefox.ts";
 import { base64ToBytes, bytesToBase64 } from "./base64.ts";
 import { cdp, isAttached } from "./cdp.ts";
 import { withMasks } from "./privacy.ts";
+import { pictureOf } from "./visible.ts";
 
 /** Widest picture attached to a result: enough to read a page, small enough to send every step. */
 const GLANCE_MAX_WIDTH = 1280;
@@ -32,13 +33,9 @@ async function take(tabId: number): Promise<ToolImage | null> {
     if (isAttached(tabId))
       data = (await cdp<{ data: string }>(tabId, "Page.captureScreenshot", { format: "jpeg", quality: GLANCE_QUALITY })).data;
     else {
-      let shot = captureTab(tabId, { format: "jpeg", quality: GLANCE_QUALITY });
-      if (!shot) {
-        const tab = await chrome.tabs.get(tabId);
-        if (!tab.active) return null;
-        shot = chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: GLANCE_QUALITY });
-      }
-      const url = await shot;
+      const o = { format: "jpeg" as const, quality: GLANCE_QUALITY };
+      const url = (await captureTab(tabId, o)) ?? (await pictureOf(tabId, o, false))?.url;
+      if (!url) return null;
       data = url.slice(url.indexOf(",") + 1);
     }
     return { data: await fit(data), mimeType: "image/jpeg" };

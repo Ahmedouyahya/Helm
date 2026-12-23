@@ -71,12 +71,16 @@ describe("which tab is in front", () => {
   });
 
   it("puts the user's tab back after a moment in another, unless they moved on", async () => {
-    await front.keepingPlace(1, () => fake.chrome.tabs.update(agent, { active: true }));
+    await front.keepingPlace(1, () => fake.chrome.tabs.update(agent, { active: true }), agent);
     expect(active()).toBe(mine);
-    const p = front.keepingPlace(1, () => fake.chrome.tabs.update(agent, { active: true }).then(() => "shot"));
+    const p = front.keepingPlace(1, () => fake.chrome.tabs.update(agent, { active: true }).then(() => "shot"), agent);
     expect(await p).toBe("shot");
-    await expect(front.keepingPlace(1, () => Promise.reject(new Error("no")))).rejects.toThrow("no");
+    await expect(front.keepingPlace(1, () => Promise.reject(new Error("no")), agent)).rejects.toThrow("no");
     expect(active()).toBe(mine);
+    // while the agent's tab was in front the user went to a third one
+    const both = () => fake.chrome.tabs.update(agent, { active: true }).then(() => fake.chrome.tabs.update(other, { active: true }));
+    await front.keepingPlace(1, both, agent);
+    expect(active()).toBe(other);
   });
 
   it("goes back from a tab a page opened, except when the user was looking at that page", async () => {
