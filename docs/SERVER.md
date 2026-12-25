@@ -89,7 +89,7 @@ One task runs at a time. Anything you repeat is worth saving as a flow: ask for 
 
 - Task text, answers and screenshots pass through Telegram's servers. Bot chats are not end-to-end encrypted.
 - Whoever holds your unlocked phone or the bot token can act with every login in that browser. Sign in only to what the automation needs.
-- The agent gets browser tools only: no shell and no files. Uploads and saving to a path are refused.
+- The agent gets browser tools only: no shell and no files. Uploads, saving to a path and updating Helm are refused.
 - Web pages can try to instruct an agent. It is told to ask before anything that cannot be undone, but that is an instruction to a model, not a guarantee. For sites where nothing may change, use **Settings → read-only sites**.
 - Nobody sees approval cards on a server, so a call that needs one (a site you marked sensitive, deep mode) is refused after the wait. Approving from the phone is not built yet.
 - To use the runner again with a new phone, stop it and delete `chatId` from `state.json`.

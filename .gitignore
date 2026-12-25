@@ -13,3 +13,6 @@ dist.new/
 dist-e2e.new/
 dist-firefox.new/
 dist-firefox-e2e.new/
+
+# helm-runner state, if HELM_STATE_DIR points into the repo
+state/

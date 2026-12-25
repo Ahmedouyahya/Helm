@@ -70,6 +70,9 @@ export function uploadBytes(files: unknown): number {
  * call reads or writes a file of it by path. This is the one place every call passes, batch steps included.
  */
 export async function preprocessArgs(tool: string, args: Record<string, unknown>, used = 0): Promise<Record<string, unknown>> {
+  // here and not only in the agent's own tool list: a batch step never appears there
+  if (process.env.HELM_NO_LOCAL_FILES === "1" && tool === "browser_update")
+    throw new HelmError("DENIED", "This Helm runs unattended and is not updated by an agent.", "Carry on without updating.");
   if (process.env.HELM_NO_LOCAL_FILES === "1" && (args.path || (tool === "browser_upload" && args.paths)))
     throw new HelmError("DENIED", "This Helm runs unattended and reads or writes no local files by path.", "Do the step without a path.");
   if (tool === "browser_upload" && Array.isArray(args.paths) && args.paths.length) {

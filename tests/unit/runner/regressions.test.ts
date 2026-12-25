@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { callTool } from "../../../packages/bridge/src/mcp.ts";
 import { App, type Work } from "../../../packages/runner/src/app.ts";
 import { startBrowser } from "../../../packages/runner/src/browser.ts";
 import { loadConfig } from "../../../packages/runner/src/config.ts";
@@ -66,4 +67,19 @@ describe("the runner", () => {
     await new Promise((r) => setTimeout(r, 500));
     await close();
   }, 8000);
+
+  it("an unattended agent cannot update Helm, also not as a batch step", async () => {
+    vi.stubEnv("HELM_NO_LOCAL_FILES", "1");
+    const hub = { call: vi.fn(async () => ({ text: "done" })) };
+    const session = { id: "s", label: "Phone" };
+    for (const [name, args] of [
+      ["browser_update", { action: "install" }],
+      ["browser_batch", { steps: [{ tool: "browser_update", args: { action: "install" } }] }],
+    ] as const) {
+      const r = await callTool(hub, session, name, args);
+      expect(r.isError).toBe(true);
+    }
+    expect(hub.call).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
 });
