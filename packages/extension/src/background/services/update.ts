@@ -33,8 +33,8 @@ async function getJson(url: string): Promise<{ status: number; body: unknown }> 
 }
 
 /**
- * Is a newer Helm published? The latest release of the project, or, before the first release, the
- * version on the main branch. Asked when the user or the agent wants to know, and every few hours unless
+ * Is a newer Helm published? The newer of the project's latest release and the version on the main
+ * branch. Asked when the user or the agent wants to know, and every few hours unless
  * the user turned that off. Nothing about this browser is sent.
  */
 export async function checkUpdate(): Promise<UpdateInfo> {
@@ -46,17 +46,18 @@ export async function checkUpdate(): Promise<UpdateInfo> {
 async function ask(): Promise<UpdateInfo> {
   const page = `https://github.com/${REPO}/releases`;
   try {
-    const rel = await getJson(`https://api.github.com/repos/${REPO}/releases/latest`);
-    let latest = (rel.body as { tag_name?: string } | null)?.tag_name;
-    let url = (rel.body as { html_url?: string } | null)?.html_url ?? page;
-    if (!latest) {
-      const pkg = await getJson(`https://raw.githubusercontent.com/${REPO}/main/package.json`);
-      latest = (pkg.body as { version?: string } | null)?.version;
-      url = `https://github.com/${REPO}`;
-      if (!latest)
-        return { current: VERSION, newer: false, error: `No published version found (GitHub answered ${pkg.status}).`, url: page };
-    }
-    latest = latest.replace(/^v/i, "");
+    // both are asked: a fix pushed to main must arrive also when nobody made a release of it
+    const [rel, pkg] = await Promise.all([
+      getJson(`https://api.github.com/repos/${REPO}/releases/latest`),
+      getJson(`https://raw.githubusercontent.com/${REPO}/main/package.json`),
+    ]);
+    const bare = (v: string | undefined) => v?.replace(/^v/i, "");
+    const tagged = bare((rel.body as { tag_name?: string } | null)?.tag_name);
+    const onMain = bare((pkg.body as { version?: string } | null)?.version);
+    const ahead = onMain !== undefined && (tagged === undefined || compareVersions(onMain, tagged) > 0);
+    const latest = ahead ? onMain : tagged;
+    if (!latest) return { current: VERSION, newer: false, error: `No published version found (GitHub answered ${pkg.status}).`, url: page };
+    const url = ahead ? `https://github.com/${REPO}` : ((rel.body as { html_url?: string }).html_url ?? page);
     return { current: VERSION, latest, newer: compareVersions(latest, VERSION) > 0, url };
   } catch (e) {
     return { current: VERSION, newer: false, error: `Could not reach GitHub: ${String((e as Error).message ?? e)}`, url: page };

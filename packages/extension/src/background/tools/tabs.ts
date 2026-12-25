@@ -94,6 +94,17 @@ async function mayCloseTheirs(tab: chrome.tabs.Tab, ctx: Ctx): Promise<void> {
   await confirmSameSite(tab.id as number, tab.url);
 }
 
+/** The address without its query and fragment, long opaque parts of the path left out. */
+function bareUrl(u: string): string {
+  try {
+    const { protocol, host, pathname } = new URL(u);
+    if (!host) return `${protocol}…`;
+    return `${protocol}//${host}${pathname.replace(/(?<=\/)(?=[^/]*\d)[\w-]{20,}(?=\/|$)/g, "…")}`;
+  } catch {
+    return "";
+  }
+}
+
 function tabLine(t: chrome.tabs.Tab, session?: string): string {
   const id = t.id ?? -1;
   const m = store.peek(id);
@@ -106,7 +117,9 @@ function tabLine(t: chrome.tabs.Tab, session?: string): string {
     t.pinned ? "pinned" : "",
     m?.label ? `label="${m.label}"` : "",
   ].filter(Boolean);
-  return `[${id}] ${truncate(t.title || "(untitled)", 70)} - ${shortUrl(t.url ?? "", 80)}${flags.length ? `  (${flags.join(", ")})` : ""}`;
+  // the address of a tab that is not the agent's to drive may carry session ids and tokens
+  const url = m?.owned || store.isGranted(id, t.url) ? (t.url ?? "") : bareUrl(t.url ?? "");
+  return `[${id}] ${truncate(t.title || "(untitled)", 70)} - ${shortUrl(url, 80)}${flags.length ? `  (${flags.join(", ")})` : ""}`;
 }
 
 const HOUR_MS = 3600_000;
@@ -286,10 +299,14 @@ export const tabTools = {
       const keep = [...new Set(a.keep ?? [])];
       if (a.tabId !== undefined && keep.includes(a.tabId))
         throw new HelmError("INVALID_ARGS", `Tab ${a.tabId} cannot be closed and kept.`, "keep alone leaves it open for the user.");
-      const kept = await Promise.all(keep.map(getTab));
-      for (const t of kept)
-        if (!store.isGranted(t.id as number, t.url)) throw new HelmError("NEED_GRANT", `Tab ${t.id} is not one of yours.`);
-        else assertNotAnothers(t.id as number, ctx);
+      // a tab that is gone, or already the user's again, needs no keeping: it must not stop the rest from closing
+      const keeping: number[] = [];
+      for (const id of keep) {
+        const t = await getTab(id).catch(() => null);
+        if (!t) continue;
+        assertNotAnothers(id, ctx);
+        if (store.isGranted(id, t.url)) keeping.push(id);
+      }
 
       const close: number[] = [];
       const back: number[] = [];
@@ -306,8 +323,8 @@ export const tabTools = {
       if (a.all) for (const id of tabsOf(ctx.session?.id)) if (!keep.includes(id)) (ours(id) ? close : back).push(id);
 
       const closed = await closeTabs(close, "agent");
-      for (const id of [...back, ...keep]) await giveBack(id);
-      if (back.length || keep.length) {
+      for (const id of [...back, ...keeping]) await giveBack(id);
+      if (back.length || keeping.length) {
         await pruneWatches();
         syncOverlays();
       }
@@ -315,7 +332,7 @@ export const tabTools = {
         closed.length === 1 ? `Closed tab ${closed[0]?.tabId} (${shortUrl(closed[0]?.url ?? "")}).` : "",
         closed.length > 1 ? `Closed ${count(closed.length)}: ${closed.map((c) => c.tabId).join(", ")}.` : "",
         back.length ? `Gave ${count(back.length)} back to the user: ${back.join(", ")}.` : "",
-        keep.length ? `Left open for the user: ${keep.join(", ")}. That is the user's now.` : "",
+        keeping.length ? `Left open for the user: ${keeping.join(", ")}. That is the user's now.` : "",
       ].filter(Boolean);
       return ok(
         said.join("\n") || "You have no tabs to close.",
@@ -323,7 +340,7 @@ export const tabTools = {
           ? `Closed ${shortUrl(closed[0]?.url ?? "")}`
           : [
               closed.length ? `Closed ${count(closed.length)}` : "",
-              back.length + keep.length ? `left ${count(back.length + keep.length)} to you` : "",
+              back.length + keeping.length ? `left ${count(back.length + keeping.length)} to you` : "",
             ]
               .filter(Boolean)
               .join(", ") || "No tabs to close",

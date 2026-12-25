@@ -7,6 +7,8 @@ export interface State {
   chatId?: number;
   /** the conversation a next message goes on with */
   sessionId?: string;
+  /** the version that ran last, to say when it changed */
+  version?: string;
   jobs: Job[];
   nextJob: number;
 }

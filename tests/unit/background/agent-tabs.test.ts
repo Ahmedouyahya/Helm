@@ -128,6 +128,23 @@ describe("browser_tab_close", () => {
     expect(store.isGranted(mine.id, mine.url)).toBe(false);
   });
 
+  it("closes the rest when a tab to keep was already given back, or is gone", async () => {
+    const [x, result] = [await open("https://a.test/1"), await open("https://a.test/result")];
+    await exec("browser_tab_close", { keep: [result] });
+    const r = await exec("browser_tab_close", { all: true, keep: [result, 9999] });
+    expect(fake.tabs.has(x)).toBe(false);
+    expect(fake.tabs.has(result)).toBe(true);
+    expect(r.text).toMatch(/Closed tab/);
+  });
+
+  it("shows nothing secret in the address of a tab that is not the agent's", async () => {
+    fake.addTab({ url: "https://pay.test/c/pay/cs_live_a1B2c3D4e5F6g7H8i9J0?session=abc123secret#tok" });
+    await open("https://a.test/?q=shoes");
+    const r = await exec("browser_tabs", {});
+    expect(r.text).not.toMatch(/abc123secret|cs_live_a1B2|#tok/);
+    expect(r.text).toContain("q=shoes");
+  });
+
   it("asks before it closes a tab the user opened", async () => {
     const mine = fake.addTab({ title: "My notes" });
     store.meta(mine.id).grantOnce = true;

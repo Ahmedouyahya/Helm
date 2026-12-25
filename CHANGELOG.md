@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.4
+
+- **Fixes reach a server by themselves.** `helm-runner` looks for a new version, installs it when idle, restarts into it and tells your phone. Turn it off with `HELM_AUTO_UPDATE=0`.
+- **No release needed for an update to arrive.** The newer of the latest GitHub release and the version on `main` counts.
+- **Site memory no longer suggests Send, Submit, Delete or Pay** as "what worked", also from maps saved earlier.
+- **`browser_fill` says when a field did not keep the value** (marked ⚠) and then does not submit.
+- **No false "covered by" warning** from Helm's own pill over a button.
+- **`browser_tab_close` closes the rest** when a tab in `keep` is gone or already yours again.
+- **Tabs that are not the agent's are listed without query strings**, fragments or long ids.
+- **`browser_read` takes `offset`** to read on after a cut, and names a `[role=main]` region as it can be selected.
+- **Security:** an unattended agent can no longer update Helm from inside a batch.
 
 - **Helm on a server, orders from your phone.** `helm-runner` starts a browser with Helm, takes tasks from your own Telegram bot, runs them with Claude Code limited to browser tools, replays saved flows without any model, and repeats tasks on a schedule. See [docs/SERVER.md](docs/SERVER.md).
 - **You are told when Helm waits for you.** The toolbar icon shows `!`, and a notification comes unless you are looking at the tab that asks, also while the panel is open in another window.

@@ -199,6 +199,7 @@ Readable text of the page (prefers <main>) or of one element, normalized and cap
 | `ref` | string |  | Element ref from a snapshot: "e12", or "e3@7" inside frame 7. |
 | `selector` | string |  |  |
 | `maxChars` | integer |  |  |
+| `offset` | integer |  | Start at this character, to read on after a cut. |
 | `as` | string |  | Name for the value read. Needs ref, selector or match; waits up to 8 s for it. |
 | `match` | string |  | With as: a regular expression; the value is its first group, e.g. "Order #(\d+)". |
 
@@ -579,7 +580,7 @@ Timeout: 165 s
 
 ### `browser_update`
 
-Helm's own version. "check": is a newer version published (one request to the project's GitHub page), and whether a newer build waits to be loaded. "install": update a cloned Helm in one call: pull, install, build, reload the extension (a minute or so); a failed update leaves the old version in place. "reload": reload the browser extension, e.g. after you rebuilt it; your tabs are kept, the connection drops for a few seconds and comes back by itself.
+Helm's own version. "check": is a newer version published (asked of the project's GitHub page), and whether a newer build waits to be loaded. "install": update a cloned Helm in one call: pull, install, build, reload the extension (a minute or so); a failed update leaves the old version in place. "reload": reload the browser extension, e.g. after you rebuilt it; your tabs are kept, the connection drops for a few seconds and comes back by itself.
 
 | Param | Type | | Description |
 |---|---|---|---|

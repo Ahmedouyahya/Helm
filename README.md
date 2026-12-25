@@ -317,7 +317,7 @@ Settings → Screen view decides when the agent gets pictures of the page:
 
 When a newer Helm is out or a newer build is on disk, the panel says so and offers **Update**: one click does everything. The agent can do the same with `browser_update { action: "check" | "install" | "reload" }`. Installing runs `npm run update` in your Helm folder; if it fails, the old version is put back. Your tabs and watches survive the reload, and running agent sessions keep their connection: the bridge replaces itself with the new build while nothing is under way (on Windows, with the next agent session).
 
-By default you do nothing: Helm looks every few hours, and installs and loads a new version once nobody is using it (no call running, no question open, no recording, no recent assistant chat). **Settings → Updates** can only tell you instead, or never look. A copy without git (a release download) can only tell you. A new version is a new version number, not every commit.
+By default you do nothing: Helm looks every few hours, and installs and loads a new version once nobody is using it (no call running, no question open, no recording, no recent assistant chat). **Settings → Updates** can only tell you instead, or never look. A copy without git (a release download) can only tell you. A new version is a new version number, not every commit. `helm-runner` on a server also looks by itself, restarts into the new version and tells your phone.
 
 ### Site memory
 

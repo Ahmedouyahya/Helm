@@ -72,3 +72,13 @@ describe("one entry per control", () => {
     expect(joinMarks("Total\n-5")).toBe("Total\n-5");
   });
 });
+
+describe("reading a long page", () => {
+  it("goes on from an offset, and names the part it read as it can be selected", () => {
+    document.body.innerHTML = `<div role="main">${"a".repeat(300)}END</div>`;
+    const first = reading.read({ maxChars: 100 });
+    expect(first.source).toBe("[role=main]");
+    expect(first.text).toContain("offset:100");
+    expect(reading.read({ offset: 300 }).text).toBe("END");
+  });
+});

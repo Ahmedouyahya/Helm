@@ -82,8 +82,17 @@ One task runs at a time. Anything you repeat is worth saving as a flow: ask for 
 | `HELM_HEADFUL` | `0` | `1` shows the window |
 | `HELM_MODEL` | Claude Code's default | a smaller model answers faster |
 | `HELM_TASK_MINUTES` | `15` | a task is stopped after this |
+| `HELM_AUTO_UPDATE` | `1` | `0`: the runner does not look for new versions |
 | `HELM_STATE_DIR` | `~/.local/state/helm-runner` | browser profile, owner, schedules |
 | `HELM_PORT` | `8777` | another port also has to be typed once into the server browser's Helm settings (start with `HELM_HEADFUL=1`) |
+
+## Updates
+
+On by default, so a fix reaches a server nobody looks at. Every six hours, and only while nothing runs, the runner looks for a new version number on the branch its folder follows, installs it (`npm run update`), restarts into it and tells your phone. A failed update leaves the old version running, and you are told why.
+
+It needs a `git clone` with `main` checked out and no local edits to tracked files. A downloaded copy cannot update itself. `HELM_AUTO_UPDATE=0` turns the runner's check off; also set **Settings → Updates** in the server's browser, which checks on its own.
+
+Updating means running new code from the repository you cloned: whoever can push to it can run code on your server.
 
 ## What to know before you rely on it
 

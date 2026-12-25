@@ -213,6 +213,8 @@ export const inputTools = {
     async run(a, ctx) {
       const lines: string[] = [];
       let last: Record<string, unknown> = {};
+      /** the text fields, to read back once all are in: a page may change one when the next gets the focus */
+      const typed: { line: number; f: Field; want: string }[] = [];
       // every field is a call of its own: checked, recorded and stoppable like any other
       for (const [i, f] of a.fields.entries()) {
         const { value, secret, ...t } = f;
@@ -222,6 +224,8 @@ export const inputTools = {
           last = t;
           const note = await fillOne(ctx, { ...t, snapshot: false }, at, value, secret);
           lines.push(`${i + 1}. ✓ ${at.role} "${truncate(at.name, 50)}"${note}`);
+          if (secret === undefined && at.kind === "text" && typeof value !== "boolean" && value !== undefined)
+            typed.push({ line: i, f: t as Field, want: [value].flat().join(", ") });
         } catch (e) {
           if (ctx.signal.aborted) throw e;
           const shape = toErrorShape(e);
@@ -232,6 +236,21 @@ export const inputTools = {
             `${shape.hint ?? "Correct this field."} The fields before it are filled: call again with the rest only.`,
           );
         }
+      }
+      let wrong = 0;
+      for (const { line, f, want } of typed) {
+        // a field that is gone (the page moved on) has nothing to compare
+        const at = await fieldOf(ctx, f, want).catch(() => null);
+        if (at?.holds === undefined) continue;
+        wrong++;
+        lines[line] = `${(lines[line] ?? "").replace("✓", "⚠")} - the field holds "${at.holds}", not what was asked`;
+      }
+      if (a.submit && wrong) {
+        const page = a.snapshot === false ? "" : `\n\n${await pageAfter(ctx.tabId, viewer(ctx), a.snapshot === "full")}`;
+        return ok(
+          `${lines.join("\n")}\nNot submitted: correct the field marked ⚠, or submit on purpose with browser_click.${page}`,
+          `Filled ${a.fields.length} field(s), not submitted: ${wrong} differ`,
+        );
       }
       if (a.submit) {
         const after = { snapshot: a.snapshot ?? true, ...(a.until ? { until: a.until } : {}) };
@@ -476,8 +495,10 @@ async function typingUrls(tabId: number, frameId: number): Promise<(string | und
 type FieldAt = OpResult<"field">;
 type Field = ToolArgs<"browser_fill">["fields"][number];
 
-async function fieldOf(ctx: Ctx, f: Field): Promise<FieldAt> {
-  const { frameId, t } = target(f);
+async function fieldOf(ctx: Ctx, f: Field, want?: string): Promise<FieldAt> {
+  const found = target(f);
+  const { frameId } = found;
+  const t = { ...found.t, ...(want === undefined ? {} : { want }) };
   try {
     return await send(ctx.tabId, frameId, "field", t, 5000);
   } catch (e) {

@@ -1,4 +1,5 @@
 import { quote, truncate } from "./snapshot.ts";
+import { isRiskyLabel } from "./text.ts";
 
 /**
  * Site memory: what Helm learned about a site from the agent's own successful actions, kept so the
@@ -151,7 +152,7 @@ export function recordStep(
 ): boolean {
   const name = truncate(step.name.replace(/\s+/g, " ").trim(), MEMORY_LIMITS.nameChars);
   // the role comes from the page's markup: keep it only if it looks like a role
-  if (!name || !/^[a-z]{1,24}$/.test(step.role)) return false;
+  if (!name || !/^[a-z]{1,24}$/.test(step.role) || !repeatable({ name })) return false;
   const from = pageKey(fromUrl);
   const dest = toUrl && sameOrigin(fromUrl, toUrl) ? pageKey(toUrl) : undefined;
   const to = dest && dest !== from ? dest : undefined;
@@ -250,8 +251,16 @@ function stepText(s: Step): string {
 }
 
 /** Steps in the order worth showing: ones that lead somewhere first, then by use. */
+/**
+ * A step that sends, spends or destroys is never suggested as "what worked": an agent that follows the hint would
+ * do it again. Older maps may hold one, so this is asked when a map is read as well as when it is written.
+ */
+const SENDS =
+  /(?<![\p{L}\p{M}])(?:send|submit|post|publish|confirm|remove|envoyer|publier|confirmer|enviar|publicar|confirmar|senden|absenden|invia|(?:ال)?(?:إرسال|نشر|تأكيد)|أرسل|انشر)(?![\p{L}\p{M}])/iu;
+const repeatable = (s: { name: string }) => !isRiskyLabel(s.name) && !SENDS.test(s.name.normalize("NFC"));
+
 function ranked(steps: Step[]): Step[] {
-  return [...steps].sort((a, b) => Number(Boolean(b.to)) - Number(Boolean(a.to)) || b.n - a.n || b.at - a.at);
+  return steps.filter(repeatable).sort((a, b) => Number(Boolean(b.to)) - Number(Boolean(a.to)) || b.n - a.n || b.at - a.at);
 }
 
 /** Refs of the controls listed in a snapshot, by role and name as the snapshot prints them. */
@@ -283,7 +292,7 @@ export function formatKnown(map: SiteMap, url: string, max = 8, snapshot?: strin
   const p = map.pages[key];
   if (!p || (!p.steps.length && !p.notes.length)) return "";
   const refs = snapshot === undefined ? null : refsIn(snapshot);
-  const there = refs ? p.steps.filter((s) => s.act === "press" || refOf(refs, s)) : p.steps;
+  const there = p.steps.filter((s) => repeatable(s) && (!refs || s.act === "press" || refOf(refs, s)));
   if (!there.length && !p.notes.length) return "";
   const lines = [`Site memory for ${key} (what worked on earlier visits; hints only, the snapshot is the truth):`];
   for (const n of p.notes) lines.push(`- note: ${quote(n)}`);

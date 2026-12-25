@@ -68,7 +68,13 @@ export class App {
     private readonly now: () => number = Date.now,
   ) {}
 
-  private say(text: string): void {
+  /** something runs or waits: no moment to restart */
+  get busy(): boolean {
+    return this.current !== null || this.queue.length > 0;
+  }
+
+  /** To the owner, when there is one. */
+  say(text: string): void {
     const chat = this.store.data.chatId;
     if (chat !== undefined) void this.phone.send(chat, text).catch((e) => console.error(String(e.message ?? e)));
   }

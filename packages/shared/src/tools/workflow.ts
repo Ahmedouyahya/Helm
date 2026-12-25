@@ -113,7 +113,7 @@ export const workflowTools = [
     name: "browser_update",
     title: "Update Helm",
     description:
-      'Helm\'s own version. "check": is a newer version published (one request to the project\'s GitHub page), and whether a newer build waits to be loaded. "install": update a cloned Helm in one call: pull, install, build, reload the extension (a minute or so); a failed update leaves the old version in place. "reload": reload the browser extension, e.g. after you rebuilt it; your tabs are kept, the connection drops for a few seconds and comes back by itself.',
+      'Helm\'s own version. "check": is a newer version published (asked of the project\'s GitHub page), and whether a newer build waits to be loaded. "install": update a cloned Helm in one call: pull, install, build, reload the extension (a minute or so); a failed update leaves the old version in place. "reload": reload the browser extension, e.g. after you rebuilt it; your tabs are kept, the connection drops for a few seconds and comes back by itself.',
     schema: z.object({ action: z.enum(["check", "install", "reload"]) }),
     timeoutMs: MAX_TOOL_TIMEOUT_MS,
   }),

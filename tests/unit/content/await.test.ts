@@ -22,8 +22,8 @@ describe("waiting for a change", () => {
   });
 
   it("waits until a control can be used, not just until it is there", async () => {
-    later(80, () => document.querySelector("button")?.removeAttribute("disabled"));
     expect((await awaitChange({ any: [{ label: "Pay" }], ms: 20 })).why).toContain("disabled");
+    later(80, () => document.querySelector("button")?.removeAttribute("disabled"));
     expect((await awaitChange({ any: [{ label: "Pay" }], ms: 2000 })).met).toBe(0);
   });
 

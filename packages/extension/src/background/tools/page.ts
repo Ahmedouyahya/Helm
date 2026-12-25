@@ -175,11 +175,11 @@ export const pageTools = {
     async run(a, ctx) {
       if (a.as) return readValue(a.as, a, ctx);
       const { frameId, t } = target({ ref: a.ref, selector: a.selector });
-      const r = await sendStable(ctx.tabId, frameId, "read", { ...t, maxChars: a.maxChars }).catch(async (e) => {
+      const r = await sendStable(ctx.tabId, frameId, "read", { ...t, maxChars: a.maxChars, offset: a.offset }).catch(async (e) => {
         const file = maybeViewer(e) && !a.ref && !a.selector ? await viewerFile(ctx.tabId) : null;
         if (!file) throw e;
         const tab = await getTab(ctx.tabId);
-        const text = file.kind === "pdf" ? PDF_TEXT : capText(file.text, a.maxChars ?? READ_CAP);
+        const text = file.kind === "pdf" ? PDF_TEXT : capText(file.text.slice(a.offset ?? 0), a.maxChars ?? READ_CAP);
         return { text, source: file.kind === "pdf" ? "PDF viewer" : "JSON file", url: tab.url ?? "", title: tab.title ?? "", pdf: false };
       });
       if (r.pdf) r.text = PDF_TEXT;

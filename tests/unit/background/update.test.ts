@@ -45,7 +45,7 @@ describe("looking for updates", () => {
       "fetch",
       vi.fn(async (u: string) => {
         if (String(u).endsWith("build.json")) return { ok: true, status: 200, json: async () => ({ build }) };
-        github(u);
+        if (String(u).includes("releases")) github(u);
         return { ok: true, status: 200, json: async () => ({ tag_name: "v9.0.0" }) };
       }),
     );
@@ -65,6 +65,18 @@ describe("looking for updates", () => {
   afterEach(() => void vi.unstubAllGlobals());
 
   const HOUR = 3600_000;
+
+  it("takes a version pushed to main that has no release of its own", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (u: string) => ({
+        ok: true,
+        status: 200,
+        json: async () => (u.endsWith("build.json") ? { build } : u.includes("releases") ? { tag_name: "v0.0.1" } : { version: "9.1.0" }),
+      })),
+    );
+    expect(await update.checkUpdate()).toMatchObject({ latest: "9.1.0", newer: true });
+  });
 
   it("asks GitHub every few hours, and never when the user turned that off", async () => {
     store.settings.updates = "off";

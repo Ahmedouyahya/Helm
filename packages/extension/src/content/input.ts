@@ -1,5 +1,5 @@
 import type { Modifier } from "@helm/shared/keys";
-import { controls, deepActiveElement, deepElementFromPoint, isVisible, type Target } from "./dom.ts";
+import { controls, deepActiveElement, deepElementFromPoint, isVisible, OVERLAY_TAG, type Target } from "./dom.ts";
 
 export interface ActionResult {
   summary: string;
@@ -37,7 +37,15 @@ export function mouse(el: Element, type: string, x: number, y: number, extra: Mo
 }
 
 export function coveredBy(el: Element, x: number, y: number): Element | null {
-  const hit = deepElementFromPoint(x, y);
+  let hit = deepElementFromPoint(x, y);
+  // Helm's own pill and cards cover nothing of the page's: look at what is under them
+  if (hit?.localName === OVERLAY_TAG) {
+    const { style } = hit as HTMLElement;
+    const was = style.getPropertyValue("display");
+    style.setProperty("display", "none", "important");
+    hit = deepElementFromPoint(x, y);
+    style.setProperty("display", was, "important");
+  }
   if (!hit || hit === el || el.contains(hit) || hit.contains(el)) return null;
   // a label for this control is not "covering" it
   if (hit.localName === "label" && (hit as HTMLLabelElement).control === el) return null;

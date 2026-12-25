@@ -26,6 +26,7 @@ export const pageTools = [
         ref: ref.optional(),
         selector: z.string().optional(),
         maxChars: z.number().int().min(100).max(200_000).optional(),
+        offset: z.number().int().min(0).optional().describe("Start at this character, to read on after a cut."),
         as: z
           .string()
           .regex(/^[\w.-]{1,40}$/)

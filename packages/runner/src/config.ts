@@ -14,6 +14,7 @@ export interface Config {
   claude: string;
   model?: string;
   taskTimeoutMs: number;
+  autoUpdate: boolean;
 }
 
 const BROWSERS = ["/usr/bin/brave-browser", "/usr/bin/brave", "/usr/bin/chromium-browser", "/usr/bin/chromium"];
@@ -38,5 +39,6 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>> = p
     claude: env.HELM_CLAUDE ?? "claude",
     model: env.HELM_MODEL || undefined,
     taskTimeoutMs: minutes * 60_000,
+    autoUpdate: env.HELM_AUTO_UPDATE !== "0",
   };
 }

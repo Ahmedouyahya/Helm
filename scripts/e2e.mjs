@@ -1888,6 +1888,9 @@ async function main() {
         ],
       });
       assert(again.isError && /1\. ✓ checkbox "I agree" already on/.test(again.text) && /field 2 of 2/.test(again.text), again.text);
+      await on("browser_eval", { code: "q.maxLength = 5; q.value = ''; 1" });
+      const cut = await on("browser_fill", { fields: [{ label: "Search", value: "shoes2011" }], submit: "Find" });
+      assert(/⚠/.test(cut.text) && /holds "shoes"/.test(cut.text) && /Not submitted/.test(cut.text), cut.text);
     }));
 
   await test("flows: the user's own steps are recorded as done, and run from the panel on their own tab", async () => {

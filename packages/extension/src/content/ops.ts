@@ -4,7 +4,7 @@ import * as actions from "./actions/index.ts";
 import { appear, awaitChange, locateTarget } from "./await.ts";
 import { abortPageWork } from "./cancel.ts";
 import { withDialogs } from "./dialogs.ts";
-import { accName, clean, controls, cssPath, isCandidate, isVisible, refFor, roleOf } from "./dom.ts";
+import { accName, clean, controls, cssPath, isCandidate, isSensitiveField, isVisible, refFor, roleOf } from "./dom.ts";
 import { pageOutline } from "./outline.ts";
 import { overlay } from "./overlay.ts";
 import * as reading from "./read.ts";
@@ -75,7 +75,8 @@ export const ops = {
   }),
   describe: actions.whatIs,
   /** what sort of field something is, and how it is set now: browser_fill picks the action from it */
-  field: async (t: { ref?: string; selector?: string; label?: string; near?: string }) => {
+  /** `want`: what was filled in; `holds` then says what the field has instead, when it is something else */
+  field: async (t: { ref?: string; selector?: string; label?: string; near?: string; want?: string }) => {
     const { el } = await locateTarget(t, true);
     const role = roleOf(el);
     const type = el.localName === "input" ? (el as HTMLInputElement).type : "";
@@ -87,7 +88,12 @@ export const ops = {
         : el.localName === "select" || role === "listbox"
           ? ("choice" as const)
           : ("text" as const);
+    // masks add punctuation and spaces: only letters and digits that went missing or changed count
+    const bare = (s: string) => s.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+    const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : undefined;
+    const holds = t.want !== undefined && value !== undefined && !bare(value).includes(bare(t.want)) ? value : undefined;
     return {
+      ...(holds === undefined ? {} : { holds: isSensitiveField(el) ? "•••" : clean(holds, 60) }),
       kind,
       role,
       name: accName(el),

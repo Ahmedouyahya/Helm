@@ -368,3 +368,17 @@ describe("what the page sees", () => {
     expect(seen).toEqual(["a:focus", "a:blur", "b:focus"]);
   });
 });
+
+describe("Helm's own overlay", () => {
+  it("is not reported as covering what is clicked, anything else still is", async () => {
+    page('<button id="b">Send</button><helm-overlay></helm-overlay><div id="m">Cookie banner</div>');
+    const host = document.querySelector("helm-overlay") as HTMLElement;
+    const button = document.getElementById("b") as HTMLElement;
+    let under: Element = button;
+    document.elementFromPoint = () => (host.style.display === "none" ? under : host);
+    expect((await click({ ref: ref("#b") })).summary).not.toContain("covered");
+    under = document.getElementById("m") as HTMLElement;
+    expect((await click({ ref: ref("#b") })).summary).toContain("covered");
+    expect(host.style.display).not.toBe("none");
+  });
+});
