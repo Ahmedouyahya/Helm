@@ -65,8 +65,13 @@ export function uploadBytes(files: unknown): number {
 /**
  * browser_upload {paths} → {files:[{name,mimeType,base64}]}: the bridge reads local files for the extension.
  * `used`: what other uploads in the same message take up already.
+ *
+ * HELM_NO_LOCAL_FILES=1 (set by helm-runner): nobody is at this computer and a page may be steering the agent, so no
+ * call reads or writes a file of it by path. This is the one place every call passes, batch steps included.
  */
 export async function preprocessArgs(tool: string, args: Record<string, unknown>, used = 0): Promise<Record<string, unknown>> {
+  if (process.env.HELM_NO_LOCAL_FILES === "1" && (args.path || (tool === "browser_upload" && args.paths)))
+    throw new HelmError("DENIED", "This Helm runs unattended and reads or writes no local files by path.", "Do the step without a path.");
   if (tool === "browser_upload" && Array.isArray(args.paths) && args.paths.length) {
     const inline = (args.files as UploadFile[] | undefined) ?? [];
     let total = used + uploadBytes(inline);

@@ -21,18 +21,20 @@
   "workspaces": [
     "packages/shared",
     "packages/bridge",
+    "packages/runner",
     "packages/extension"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "build": "npm run build -w @helm/bridge && npm run build -w @helm/extension",
+    "build": "npm run build -w @helm/bridge && npm run build -w @helm/runner && npm run build -w @helm/extension",
     "dev": "npm run dev -w @helm/extension",
-    "typecheck": "tsc -p packages/shared --noEmit && tsc -p packages/bridge --noEmit && tsc -p packages/extension --noEmit && tsc -p tsconfig.tests.json --noEmit",
+    "typecheck": "tsc -p packages/shared --noEmit && tsc -p packages/bridge --noEmit && tsc -p packages/runner --noEmit && tsc -p packages/extension --noEmit && tsc -p tsconfig.tests.json --noEmit",
     "test": "vitest run",
     "e2e": "node scripts/e2e.mjs",
     "e2e:firefox": "node scripts/e2e.mjs --firefox",
+    "runner": "node packages/runner/dist/index.js",
     "quickstart": "node scripts/quickstart.mjs",
     "setup": "node scripts/setup.mjs",
     "update": "node scripts/update.mjs",

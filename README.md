@@ -39,6 +39,10 @@ Local only. No account. No telemetry. Nothing about you or your pages leaves `12
 </p>
 <p align="center"><sub>On the page itself: a soft glow on the tab the agent drives, the target of each action, and a Stop pill.</sub></p>
 
+## Run it on a server, from your phone
+
+`helm-runner` keeps a browser with Helm on a server and takes tasks from your own Telegram bot, with saved flows and schedules. Setup and limits: [docs/SERVER.md](docs/SERVER.md).
+
 ## How it fits together
 
 ```mermaid

@@ -293,6 +293,10 @@ export function createChrome() {
     },
     action: {
       badge: { text: "", color: "" },
+      title: "",
+      async setTitle(p: { title: string }): Promise<void> {
+        chrome.action.title = p.title;
+      },
       async setBadgeText(p: { text: string }): Promise<void> {
         chrome.action.badge.text = p.text;
       },

@@ -75,9 +75,12 @@ export async function endHourGrants(now = Date.now()): Promise<void> {
 }
 
 export function updateBadge(): void {
-  const text = store.paused ? "❚❚" : store.takeover ? "YOU" : store.running.size ? "•" : "";
+  // a question waiting for the user comes before everything else: it is the sign that works from any tab
+  const asking = store.approvals.size;
+  const text = asking ? "!" : store.paused ? "❚❚" : store.takeover ? "YOU" : store.running.size ? "•" : "";
   void chrome.action.setBadgeText({ text }).catch(() => {});
-  void chrome.action.setBadgeBackgroundColor({ color: store.paused || store.takeover ? "#FBBF24" : "#34D399" }).catch(() => {});
+  void chrome.action.setBadgeBackgroundColor({ color: asking || store.paused || store.takeover ? "#FBBF24" : "#34D399" }).catch(() => {});
+  void chrome.action.setTitle({ title: asking ? `Helm is waiting for your answer (${asking}). Click to see it.` : "Helm" }).catch(() => {});
 }
 
 function refresh(): void {

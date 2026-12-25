@@ -126,9 +126,14 @@ const WANTS: Partial<Record<ApprovalKind, string>> = {
 
 async function notify(a: Approval): Promise<void> {
   if (!store.settings.notifications || !chrome.notifications) return;
-  // the panel already shows the card when it is open
-  if (store.panels.size > 0) return;
   try {
+    // someone looking at the asking tab sees the card on the page; anyone else is told, panel open somewhere or not
+    if (a.tabId >= 0) {
+      const tab = await chrome.tabs.get(a.tabId);
+      if (tab.active && (await chrome.windows.get(tab.windowId)).focused) return;
+    }
+    // answered or withdrawn while we looked: a notification made now would never be cleared
+    if (!store.approvals.has(a.id)) return;
     await chrome.notifications.create(`helm-approval-${a.id}`, {
       type: "basic",
       iconUrl: chrome.runtime.getURL("icons/icon-128.png"),

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Helm on a server, orders from your phone.** `helm-runner` starts a browser with Helm, takes tasks from your own Telegram bot, runs them with Claude Code limited to browser tools, replays saved flows without any model, and repeats tasks on a schedule. See [docs/SERVER.md](docs/SERVER.md).
+- **You are told when Helm waits for you.** The toolbar icon shows `!`, and a notification comes unless you are looking at the tab that asks, also while the panel is open in another window.
+
 ## 0.2.3
 
 - **Security:** in Chromium, a screenshot taken in the moment you switched tabs could show the tab you went to. Such a picture is now thrown away and the agent told to try again, and pictures of one window are taken one at a time.

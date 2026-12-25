@@ -228,7 +228,7 @@
   "set.strict": "Scripts on strict pages",
   "set.strictHint": "Let the agent run scripts on sites that block them, like GitHub. Firefox asks you once.",
   "set.notify": "Notifications",
-  "set.notifyHint": "Ask for approvals when the panel is closed.",
+  "set.notifyHint": "Tell you when Helm waits for your answer.",
   "set.dialogs": "Page dialogs",
   "set.dialogsHint": "alert / confirm / prompt on Helm tabs.",
   "set.accept": "Accept",

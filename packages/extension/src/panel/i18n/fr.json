@@ -228,7 +228,7 @@
   "set.strict": "Scripts sur les pages strictes",
   "set.strictHint": "L'agent peut exécuter des scripts sur les sites qui les bloquent, comme GitHub. Firefox vous demande une fois.",
   "set.notify": "Notifications",
-  "set.notifyHint": "Demande votre accord quand le panneau est fermé.",
+  "set.notifyHint": "Vous prévenir quand Helm attend votre réponse.",
   "set.dialogs": "Boîtes de dialogue",
   "set.dialogsHint": "alert / confirm / prompt dans les onglets de Helm.",
   "set.accept": "Accepter",

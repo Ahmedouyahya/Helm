@@ -228,7 +228,7 @@
   "set.strict": "السكربتات على الصفحات الصارمة",
   "set.strictHint": "يسمح للوكيل بتشغيل السكربتات على المواقع التي تمنعها مثل GitHub. يسألك Firefox مرة واحدة.",
   "set.notify": "الإشعارات",
-  "set.notifyHint": "طلب الموافقة عندما تكون اللوحة مغلقة.",
+  "set.notifyHint": "تنبيهك عندما ينتظر Helm ردك.",
   "set.dialogs": "مربعات حوار الصفحة",
   "set.dialogsHint": "alert / confirm / prompt في تبويبات Helm.",
   "set.accept": "قبول",
