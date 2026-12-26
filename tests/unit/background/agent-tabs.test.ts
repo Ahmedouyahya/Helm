@@ -145,6 +145,13 @@ describe("browser_tab_close", () => {
     expect(r.text).toContain("q=shoes");
   });
 
+  it("keeps only the plain parts of the path of a tab that is not the agent's", async () => {
+    fake.addTab({ url: "https://id.test/reset/eyJhbGci.eyJzdWIi.c2lnbmF0/a%3Db/QmFzZTY0K2tleQ==/user/42/index.html" });
+    const r = await exec("browser_tabs", {});
+    expect(r.text).not.toMatch(/eyJ|c2ln|%3D|QmFz/);
+    expect(r.text).toContain("id.test/reset/.../.../.../user/42/index.html");
+  });
+
   it("asks before it closes a tab the user opened", async () => {
     const mine = fake.addTab({ title: "My notes" });
     store.meta(mine.id).grantOnce = true;

@@ -94,12 +94,18 @@ async function mayCloseTheirs(tab: chrome.tabs.Tab, ctx: Ctx): Promise<void> {
   await confirmSameSite(tab.id as number, tab.url);
 }
 
-/** The address without its query and fragment, long opaque parts of the path left out. */
+/** A part of a path that reads as a word or a short number; anything else may be a key or a token. */
+const PLAIN = /^(?:[a-z][a-z_-]{0,23}(?:\.[a-z]{2,4})?|[a-z]{0,3}\d{1,6})?$/i;
+
+/** The address without its query and fragment, and only the plain parts of its path. */
 function bareUrl(u: string): string {
   try {
     const { protocol, host, pathname } = new URL(u);
-    if (!host) return `${protocol}…`;
-    return `${protocol}//${host}${pathname.replace(/(?<=\/)(?=[^/]*\d)[\w-]{20,}(?=\/|$)/g, "…")}`;
+    if (!host) return `${protocol}...`;
+    return `${protocol}//${host}${pathname
+      .split("/")
+      .map((s) => (PLAIN.test(s) ? s : "..."))
+      .join("/")}`;
   } catch {
     return "";
   }

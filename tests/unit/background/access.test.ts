@@ -168,3 +168,20 @@ describe("what a call is doing", () => {
     expect(JSON.stringify(sent)).not.toContain("s3cret-value");
   });
 });
+
+describe("reading a page that shows a saved secret", () => {
+  it("never gives a part of it, wherever the text is cut", async () => {
+    const secrets = await import("../../../packages/extension/src/background/services/secrets.ts");
+    const value = "sk-live-Zq9x7Kp2Lm4";
+    await secrets.saveSecret({ name: "Key", value, sites: ["shop.test"] });
+    // the value straddles character 100, where the second call cuts
+    const whole = `${"-".repeat(91)} key: ${value} end`;
+    fake.respond(async () => ({ ok: true, data: { text: whole, source: "body", url: "https://shop.test/", title: "Shop", pdf: false } }));
+    const t = bg.ownedTab({ url: "https://shop.test/" });
+    for (const args of [{ offset: 105 }, { maxChars: 100 }, { offset: 100, maxChars: 500 }, {}]) {
+      const r = await exec("browser_read", { tabId: t.id, ...args });
+      expect(r.text).not.toMatch(/sk-live|Zq9x|7Kp2|Lm4/);
+    }
+    await secrets.deleteSecret("Key");
+  });
+});

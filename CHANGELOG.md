@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+
+- `browser_read` hides saved secrets before it cuts the text, so an `offset` or `maxChars` that falls inside one no longer shows part of it. The same for `browser_extract`.
+- Tabs that are not the agent's show only the plain parts of their path, so tokens with dots or percent signs are hidden too.
+
 ## 0.2.4
 
 - **Fixes reach a server by themselves.** `helm-runner` looks for a new version, installs it when idle, restarts into it and tells your phone. Turn it off with `HELM_AUTO_UPDATE=0`.

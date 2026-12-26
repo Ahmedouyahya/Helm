@@ -74,11 +74,10 @@ describe("one entry per control", () => {
 });
 
 describe("reading a long page", () => {
-  it("goes on from an offset, and names the part it read as it can be selected", () => {
-    document.body.innerHTML = `<div role="main">${"a".repeat(300)}END</div>`;
-    const first = reading.read({ maxChars: 100 });
-    expect(first.source).toBe("[role=main]");
-    expect(first.text).toContain("offset:100");
-    expect(reading.read({ offset: 300 }).text).toBe("END");
+  it("returns all of it, and names the part it read as it can be selected", () => {
+    document.body.innerHTML = `<div role="main">${"a".repeat(50_000)}END</div>`;
+    const r = reading.read({});
+    expect(r.source).toBe("[role=main]");
+    expect(r.text).toHaveLength(50_003);
   });
 });

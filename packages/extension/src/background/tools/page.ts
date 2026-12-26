@@ -48,6 +48,16 @@ const VALUE_WAIT_MS = 8_000;
 const VALUE_CHARS = 500;
 
 /** Read one value under a name. It may still be on its way (an order number after "Buy"), so an empty one is waited for. */
+/**
+ * The stretch of a page's text that was asked for. Cut only what scrubSecrets has been over: half a saved
+ * value is not recognised, and reading on from inside it would give it away.
+ */
+function part(whole: string, from: number, max: number): string {
+  const left = whole.length - from - max;
+  if (left > 0) return `${whole.slice(from, from + max)}\n… [truncated ${left} chars; read on with offset:${from + max}]`;
+  return whole.slice(from) || "(no readable text)";
+}
+
 async function readValue(name: string, a: { ref?: string; selector?: string; match?: string }, ctx: Ctx): Promise<HandlerResult> {
   if (a.match !== undefined) {
     try {
@@ -175,17 +185,17 @@ export const pageTools = {
     async run(a, ctx) {
       if (a.as) return readValue(a.as, a, ctx);
       const { frameId, t } = target({ ref: a.ref, selector: a.selector });
-      const r = await sendStable(ctx.tabId, frameId, "read", { ...t, maxChars: a.maxChars, offset: a.offset }).catch(async (e) => {
+      const r = await sendStable(ctx.tabId, frameId, "read", t).catch(async (e) => {
         const file = maybeViewer(e) && !a.ref && !a.selector ? await viewerFile(ctx.tabId) : null;
         if (!file) throw e;
         const tab = await getTab(ctx.tabId);
-        const text = file.kind === "pdf" ? PDF_TEXT : capText(file.text.slice(a.offset ?? 0), a.maxChars ?? READ_CAP);
+        const text = file.kind === "pdf" ? PDF_TEXT : file.text;
         return { text, source: file.kind === "pdf" ? "PDF viewer" : "JSON file", url: tab.url ?? "", title: tab.title ?? "", pdf: false };
       });
-      if (r.pdf) r.text = PDF_TEXT;
+      const text = r.pdf ? PDF_TEXT : part(scrubSecrets(r.text), a.offset ?? 0, a.maxChars ?? READ_CAP);
       return ok(
-        `URL: ${r.url}\nTitle: ${r.title}\nSource: ${r.source}\n\n${r.text}`,
-        `Read ${r.text.length.toLocaleString()} chars from ${r.source}`,
+        `URL: ${r.url}\nTitle: ${r.title}\nSource: ${r.source}\n\n${text}`,
+        `Read ${text.length.toLocaleString()} chars from ${r.source}`,
       );
     },
   },
@@ -227,7 +237,7 @@ export const pageTools = {
     async run(a, ctx) {
       const { frameId, t } = target({ ref: a.ref });
       const r = await sendStable(ctx.tabId, frameId, "extract", { kind: a.kind, ...t });
-      return ok(capText(r.text, a.maxChars ?? 40_000), `Extracted ${r.count} ${a.kind}`);
+      return ok(capText(scrubSecrets(r.text), a.maxChars ?? 40_000), `Extracted ${r.count} ${a.kind}`);
     },
   },
 

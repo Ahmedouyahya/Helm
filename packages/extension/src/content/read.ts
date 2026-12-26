@@ -1,4 +1,3 @@
-import { READ_CAP } from "@helm/shared/constants";
 import { HelmError } from "@helm/shared/errors";
 import { joinMarks, normalizeText } from "@helm/shared/text";
 import {
@@ -33,7 +32,7 @@ function mainRoot(): { el: Element; source: string } {
 /** Longest text a regular expression is tried on. */
 const MATCH_CAP = 100_000;
 
-export function read(a: TargetArgs & { maxChars?: number; offset?: number; match?: string; value?: boolean }): {
+export function read(a: TargetArgs & { match?: string; value?: boolean }): {
   text: string;
   source: string;
   url: string;
@@ -53,13 +52,9 @@ export function read(a: TargetArgs & { maxChars?: number; offset?: number; match
   const raw = (el as HTMLElement).innerText ?? el.textContent ?? "";
   // redact password values that may appear in text (rare, but never echo them)
   const whole = joinMarks(normalizeText(raw));
-  const from = a.offset ?? 0;
-  const max = a.maxChars ?? READ_CAP;
-  const left = whole.length - from - max;
-  const text =
-    left > 0 ? `${whole.slice(from, from + max)}\n… [truncated ${left} chars; read on with offset:${from + max}]` : whole.slice(from);
   return {
-    text: text || "(no readable text)",
+    // all of it: the background hides saved secrets and only then cuts, so a cut never splits one
+    text: whole,
     source,
     url: location.href,
     title: document.title,
