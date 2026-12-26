@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.6
+
+- A saved secret that a page shortened with "…" (a long table cell or control name) is hidden too.
+
 ## 0.2.5
 
 - `browser_read` hides saved secrets before it cuts the text, so an `offset` or `maxChars` that falls inside one no longer shows part of it. The same for `browser_extract`.

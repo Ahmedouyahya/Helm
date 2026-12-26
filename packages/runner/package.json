@@ -1,1 +1,1 @@
-{ "name": "@helm/runner", "version": "0.2.5", "private": true, "type": "module", "bin": { "helm-runner": "dist/index.js" }, "scripts": { "build": "node build.mjs" }, "dependencies": { "ws": "^8.23.1" } }
+{ "name": "@helm/runner", "version": "0.2.6", "private": true, "type": "module", "bin": { "helm-runner": "dist/index.js" }, "scripts": { "build": "node build.mjs" }, "dependencies": { "ws": "^8.23.1" } }

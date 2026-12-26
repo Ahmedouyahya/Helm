@@ -44,6 +44,12 @@ describe("secrets", () => {
     expect(() => secrets.secretFor("Router", ["https://10.0.1.1/"])).toThrow(/may not/);
   });
 
+  it("hides the start of a secret that a page shortened", async () => {
+    await secrets.saveSecret({ name: "Key", value: "sk-live-Zq9x7Kp2", sites: ["shop.test"] });
+    expect(secrets.scrubSecrets('cell "key sk-live-Zq9x…" and sk-l…')).toBe('cell "key [secret:Key]…" and [secret:Key]…');
+    expect(secrets.scrubSecrets("desk… and sk-…")).toBe("desk… and sk-…");
+  });
+
   it("scrubs a short secret that sits inside a longer one without breaking the longer one", async () => {
     await secrets.saveSecret({ name: "Part", value: "hunter2", sites: ["shop.test"] });
     expect(secrets.scrubSecrets("a hunter2-Zq9 b hunter2 c")).toBe("a [secret:Shop login] b [secret:Part] c");

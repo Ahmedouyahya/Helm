@@ -151,6 +151,19 @@ export function isSecretValue(v: string): boolean {
   return v.length >= REDACT_MIN_CHARS && secrets.some((s) => s.value === v);
 }
 
+/** Pages shorten long names and cells with "…": hide the start of a value left in front of one. */
+function scrubCut(text: string, form: string, mark: string): string {
+  return text
+    .split("…")
+    .map((piece, i, all) => {
+      if (i === all.length - 1) return piece;
+      for (let n = Math.min(form.length - 1, piece.length); n >= REDACT_MIN_CHARS; n--)
+        if (piece.endsWith(form.slice(0, n))) return piece.slice(0, -n) + mark;
+      return piece;
+    })
+    .join("…");
+}
+
 /** Replace every saved value that appears in a result with a placeholder naming its secret. */
 export function scrubSecrets(text: string): string {
   if (!secrets.length || !text) return text;
@@ -159,7 +172,10 @@ export function scrubSecrets(text: string): string {
   for (const s of [...secrets].sort((a, b) => b.value.length - a.value.length)) {
     if (s.value.length < REDACT_MIN_CHARS) continue;
     const mark = `[secret:${s.name}]`;
-    for (const form of encodings(s.value)) if (out.includes(form)) out = out.split(form).join(mark);
+    for (const form of encodings(s.value)) {
+      if (out.includes(form)) out = out.split(form).join(mark);
+      if (out.includes("…")) out = scrubCut(out, form, mark);
+    }
   }
   return out;
 }
