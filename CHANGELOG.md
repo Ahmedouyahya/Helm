@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7
+
+- Takes back the 0.2.6 change: hiding the start of a shortened secret let an agent check guesses at a saved value and recover it piece by piece. Update from 0.2.6.
+
 ## 0.2.6
 
 - A saved secret that a page shortened with "…" (a long table cell or control name) is hidden too.

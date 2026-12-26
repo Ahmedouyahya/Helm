@@ -44,10 +44,11 @@ describe("secrets", () => {
     expect(() => secrets.secretFor("Router", ["https://10.0.1.1/"])).toThrow(/may not/);
   });
 
-  it("hides the start of a secret that a page shortened", async () => {
+  it("does not tell a right guess at part of a secret from a wrong one", async () => {
     await secrets.saveSecret({ name: "Key", value: "sk-live-Zq9x7Kp2", sites: ["shop.test"] });
-    expect(secrets.scrubSecrets('cell "key sk-live-Zq9x…" and sk-l…')).toBe('cell "key [secret:Key]…" and [secret:Key]…');
-    expect(secrets.scrubSecrets("desk… and sk-…")).toBe("desk… and sk-…");
+    // the agent writes these itself and reads them back, in a search that found nothing for one
+    for (const guess of ['No visible text matches "sk-live-Zq9x…".', "sk-l…", "sk-live-Zq9x7Kp…"])
+      expect(secrets.scrubSecrets(guess)).toBe(guess);
   });
 
   it("scrubs a short secret that sits inside a longer one without breaking the longer one", async () => {
